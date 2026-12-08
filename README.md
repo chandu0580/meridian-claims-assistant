@@ -28,8 +28,11 @@ Optional: `FAKE_TODAY=2026-12-08` pins "today" (used for "yesterday" and for fut
 (secondary). The LLM agent loop then runs (`AGENT_MODE=auto`),
 and each response shows the agent's plan in `state.agent_steps`. Without a key, the deterministic router answers with the
 same tools. Eval results:
-- Agent mode (Sarvam): **48/50** ([evals/results_agent.md](evals/results_agent.md)). It is LLM-dependent, so the score varies by a
-  few cases between runs.
+- Agent mode: **45/50** ([evals/results_agent.md](evals/results_agent.md)), citation precision 1.00, 0 expired leaks,
+  38/38 tool checks. Gnani's free daily quota (100k tokens) ran out partway through the run and the chain failed over to
+  Sarvam on its own, so this also tests failover. All 5 misses fail **safe**: the agent asked a clarifying question or gave
+  no cited answer, and never gave a wrong number. An earlier all-Sarvam run scored 48/50. LLM scores vary by a few cases
+  between runs.
 - Rules mode: **50/50**.
 
 Also: an LLM fallback for the rules mode (`AGENT_MODE=off`), using the same provider chain (Gnani → Sarvam → any

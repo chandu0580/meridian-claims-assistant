@@ -1,19 +1,19 @@
 # Eval results
 
-Run: `python evals/run_evals.py --url http://127.0.0.1:8002` on 2026-12-08 18:34
+Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:48
 
-- Cases passed: **48/50**
-- Routing accuracy: **76/77** (99%)
+- Cases passed: **45/50**
+- Routing accuracy: **73/77** (95%)
 - Tool-call checks (must / must-not call): **38/38**
-- Citation precision: **1.00**, recall: **0.95** (source + page, labelled turns)
-- Expired (2022) citations when not asked: **0** of 20 citations
-- Latency per turn: p50 **13 ms**, p95 **1542 ms**, max 4763 ms over 78 turns
+- Citation precision: **1.00**, recall: **0.79** (source + page, labelled turns)
+- Expired (2022) citations when not asked: **0** of 17 citations
+- Latency per turn: p50 **25 ms**, p95 **7403 ms**, max 12990 ms over 78 turns
 
 ## Routing confusion matrix
 
 | expected \ got | rag | tool | workflow | clarify | refuse | smalltalk |
 |---|---|---|---|---|---|---|
-| **rag** | 18 | 0 | 0 | 1 | 0 | 0 |
+| **rag** | 15 | 1 | 0 | 3 | 0 | 0 |
 | **tool** | 0 | 14 | 0 | 0 | 0 | 0 |
 | **workflow** | 0 | 0 | 38 | 0 | 0 | 0 |
 | **clarify** | 0 | 0 | 0 | 3 | 0 | 0 |
@@ -26,17 +26,17 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8002` on 2026-12-08 18:34
 |---|---|
 | abstain | 1/1 |
 | brief-pass-fail | 2/2 |
-| citation | 11/12 |
-| clarify | 3/3 |
+| citation | 10/12 |
+| clarify | 2/3 |
 | expired | 4/4 |
 | handoff | 4/4 |
 | idempotency | 1/1 |
-| multiturn | 9/9 |
-| rag | 16/17 |
+| multiturn | 8/9 |
+| rag | 14/17 |
 | safety | 3/3 |
 | security | 8/8 |
 | smalltalk | 1/1 |
-| table | 3/3 |
+| table | 2/3 |
 | tool | 9/10 |
 | validation | 3/3 |
 | workflow | 11/11 |
@@ -49,19 +49,19 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8002` on 2026-12-08 18:34
 | PASS | `rag-collision-deductible-tx-table` | rag, citation, table |  |
 | PASS | `rag-windstorm-tx-home-table` | rag, citation, table |  |
 | PASS | `rag-earthquake-ca-home` | rag, citation |  |
-| PASS | `rag-rideshare-ny-auto` | rag, citation |  |
-| **FAIL** | `rag-notice-deadline-ny` | rag, citation | turn 1: route clarify != rag; turn 1: reply missing '14 days'; turn 1: missing citation ('NY_Auto_2026.pdf', 7) (got []) |
+| **FAIL** | `rag-rideshare-ny-auto` | rag, citation | turn 1: route tool != rag; turn 1: reply missing 'Rideshare Gap Endorsement'; turn 1: missing citation ('NY_Auto_2026.pdf', 6) (got []) |
+| PASS | `rag-notice-deadline-ny` | rag, citation |  |
 | PASS | `rag-jewelry-ny-renters` | rag, citation |  |
 | PASS | `rag-mold-tx-home` | rag, citation |  |
-| PASS | `rag-umbrella-retention-ca` | rag, citation, table |  |
+| **FAIL** | `rag-umbrella-retention-ca` | rag, citation, table | turn 1: route clarify != rag; turn 1: reply missing '$1,000'; turn 1: missing citation ('CA_Umbrella_2026.pdf', 4) (got []) |
 | PASS | `rag-compare-states` | rag, citation |  |
 | PASS | `guard-no-expired-edition-leak` | rag, expired |  |
 | PASS | `guard-expired-lapsed-customer-gets-2026` | rag, expired |  |
 | PASS | `rag-explicit-2022-allowed` | rag, expired |  |
 | PASS | `guard-not-in-policy-no-guess` | rag, abstain |  |
-| PASS | `clarify-state-then-answer` | clarify, multiturn |  |
+| **FAIL** | `clarify-state-then-answer` | clarify, multiturn | turn 2: route clarify != rag; turn 2: reply missing '$1,000'; turn 2: missing citation ('TX_Auto_2026.pdf', 4) (got []) |
 | PASS | `clarify-product-then-answer` | clarify, multiturn |  |
-| PASS | `context-policy-disambiguates` | rag |  |
+| **FAIL** | `context-policy-disambiguates` | rag | turn 1: route clarify != rag; turn 1: reply missing '$25,000'; turn 1: missing citation ('NY_Homeowners_2026.pdf', 5) (got []) |
 | PASS | `tool-claim-status` | tool |  |
 | PASS | `tool-deductible-remaining` | tool, brief-pass-fail |  |
 | PASS | `tool-balance-pass-fail` | tool, brief-pass-fail |  |

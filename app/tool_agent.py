@@ -113,7 +113,7 @@ def _chat(messages: list[dict]) -> dict:
             return msg
         except urllib.error.HTTPError as e:
             last_err = f"{p['name']}: HTTP {e.code}"
-            if e.code in (401, 402, 403):
+            if e.code in (401, 402, 403, 429):  # auth, billing, quota/rate limit: fail over for 10 minutes
                 _dead_until[p["name"]] = time.time() + 600
         except Exception as e:  # noqa: BLE001
             last_err = f"{p['name']}: {type(e).__name__}"
