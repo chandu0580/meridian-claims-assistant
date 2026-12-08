@@ -66,6 +66,21 @@ Latest eval run ([evals/results.md](evals/results.md)):
 - Citation precision and recall are both 1.00.
 - 0 expired-edition leaks.
 - p50 latency is 4 ms (hybrid retrieval on).
+- Unit tests: 13/13.
+
+## Production readiness (verified)
+- **Fresh clone works:** `git clone` → `uv sync` → ingest → `/healthz` `{"ok": true}` → evals 50/50, tests 13/13.
+- **Concurrent users:** each turn runs in a worker thread, with a lock per session. A greeting came back in 0.4 s while 4 LLM
+  turns ran in parallel.
+- **Provider failover:** Gnani → Sarvam → OpenAI-compatible. Auth, billing and quota errors trip a 10-minute circuit
+  breaker. If every LLM fails, the deterministic router answers with the same tools.
+- **Any input casing:** `c-1042`, `p-ca-au-55102`, `TX`/`tx`, `YES`/`yes` and "SAN JOSE, CA" all work. Cities are stored as
+  "San Jose".
+- **Cost control:** greetings and clear loss reports skip the LLM, identical tool calls in a turn are not repeated, and the
+  agent loop stops after 5 steps.
+- **No secrets in the repo:** keys live only in a git-ignored `.env`. `.env.example` has placeholders.
+- **Not yet production:** sessions are in memory (production would use Redis), identity is trusted from `context` (production
+  would use real authentication), and the LLM quota is a free tier.
 
 ## Requirements checklist (BRIEF.md + CONTRACT.md, line by line)
 
