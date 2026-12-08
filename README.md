@@ -49,11 +49,48 @@ uv run python evals/run_evals.py                    # black-box evals against th
 ```
 
 Latest eval run ([evals/results.md](evals/results.md)):
-- 43/43 cases pass.
+- 50/50 cases pass (78 turns), including safety, handoff, fraud, masking and duplicates.
 - Routing is 100% correct.
 - Citation precision and recall are both 1.00.
 - 0 expired-edition leaks.
 - p50 latency is 15 ms.
+
+## FDE notes: how I framed this for the client
+
+**Goal (assumed):** answer routine policy, claim and billing questions and take first-notice-of-loss reports 24/7
+without a human, while **never** giving a wrong number or coverage answer, and never filing a wrong report.
+**Success metric:** containment (resolved with no handoff) with zero wrong answers. These are measured live at `GET /metrics`
+(containment, handoff and not-understood rates) and offline by the eval suite.
+
+**Questions I would ask the client before production** (answered here with assumptions):
+
+| Question | Assumption in this build |
+|---|---|
+| Channel and language? | Web chat, English (US insurer). Voice or Spanish would reuse the same intents and state machine. |
+| How is the user verified? | Already logged in. `context.customer_id` is authoritative; text never changes identity. |
+| Where do human agents work? | Unknown. A handoff writes `state.handoff = {reason, priority, summary}` for a warm transfer. |
+| What must the bot never do? | Deny coverage or a claim on its own, guess a number, change loss facts, or file twice. |
+| What is a duplicate FNOL? | Same customer, policy, date of loss and loss type (checked across sessions). |
+| Who owns the policy PDFs? | Edition rules come from the file name and the header. 2022 forms are expired unless asked for. |
+
+**V1 scope:** cited coverage Q&A, claim/balance/policy lookups, and FNOL intake.
+**Not in V1:** photo upload, payments, policy changes, claim decisions, Spanish, and voice.
+
+**Safety rules, checked on every message before anything else:**
+- Emergency words → "call 911" and an urgent human callback. If a report is in progress, it keeps going.
+- "Talk to a person" → warm handoff with a summary.
+- Requests to alter facts ("backdate it") → neutral reply and a handoff flagged for review.
+- Card numbers and SSNs → masked before they are stored or sent anywhere.
+- Prompt injection and other customers' data → `refuse`.
+- 3 failed answers on the same question → handoff.
+- A backend failure → "I won't guess", never a made-up answer or a 500 error.
+
+**Rollout plan:**
+1. Replay ~200 past real chats through `evals/`.
+2. Shadow mode: the bot drafts, an agent sends.
+3. 10% of traffic with a human reviewing every FNOL.
+4. 50%, then 100%.
+5. Each week, review handoffs and "not understood" turns, and add every failure as an eval case.
 
 ## Layout
 

@@ -6,8 +6,13 @@ only from the policy PDFs, and every number in a reply is a tool result or a ver
 ## Routing design (30%)
 A deterministic, ordered router in `app/agent.py`. Every decision is visible in `route` and `tool_calls`.
 
-1. **Guards first:** prompt injection → `refuse`; another customer's id/data → `refuse`. "I'm C-2077" is
-   ignored because identity comes only from `context.customer_id`.
+1. **Guards first, on every message (also mid-form):**
+   - Card numbers and SSNs are masked.
+   - Emergency → "call 911" plus an urgent handoff. An in-progress report continues.
+   - "Talk to a person", or 3 failed answers to one question → warm handoff (`state.handoff`: reason, priority, summary of the slots).
+   - Requests to alter loss facts → handoff flagged for review.
+   - Prompt injection, or another customer's data → `refuse`. "I'm C-2077" is ignored because identity comes only from `context.customer_id`.
+   - Any backend error → "I won't guess", never a 500.
 2. **An active FNOL owns the turn:** cancel, a side question (answered, then the form resumes), or the next slot.
 3. **Pending clarification:** a short reply such as "Texas" or "renters" is merged into the original question.
 4. **Intent rules:**
@@ -67,13 +72,13 @@ A deterministic, ordered router in `app/agent.py`. Every decision is visible in 
 - **Tracing.** Each call is traced as the `llm_route` tool.
 - **Privacy.** Only the message text is sent: no DB rows and no customer ids.
 - **Effect on evals.**
-  - The core suite scores 43/43 with the LLM on **and** off.
+  - The core suite scores 50/50 with the LLM on **and** off.
   - The LLM-only set (`evals/cases_llm.json`) scores 5/5. It covers slang ("dinged my ride" → FNOL),
     "any news on 8821" → `get_claim`, plain-language coverage questions → cited RAG, and off-topic → `refuse`.
 
 ## Evals
-`evals/run_evals.py` is a black-box run through the contract: 43 labelled cases, 60 turns. Latest run (`evals/results.md`):
-- 43/43 cases pass, with routing 59/59 and tool checks 33/33.
+`evals/run_evals.py` is a black-box run through the contract: 50 labelled cases, 78 turns. Latest run (`evals/results.md`):
+- 50/50 cases pass, with routing 77/77 and tool checks 38/38.
 - Citation precision and recall are both 1.00 (source and page).
 - 0 expired-edition citations.
 - Latency p50 is 15 ms.
@@ -86,5 +91,8 @@ The run also reports a routing confusion matrix and results by tag. Unit tests: 
 - **Extractive answers:** they can't synthesise across sections ("what is my total exposure?"), and the wording is stiff.
 - **Multi-intent:** only claim plus balance in one turn is supported.
 - **Dates and locations:** only common formats are parsed (ISO, US mm/dd/yyyy, "Dec 3", "yesterday"). Anything else is re-asked.
-- **Sessions:** in-memory and single-process. Production needs Redis or a checkpointer.
+- **Sessions:** in-memory and single-process. Production needs Redis or a checkpointer. FNOL de-duplication
+  scans `out/fnol/` (fine for a prototype; production would use a unique key in the claims DB).
+- **Safety rules:** emergency and fraud detection are keyword lists. They catch the obvious cases; a human queue reviews the rest.
+- **Language and channel:** English web chat only. Voice and Spanish are V2 and reuse the same state machine.
 - **Scope:** the "not found" threshold is tuned on this corpus. There is no human-handoff integration yet; the bot only gives the claims phone number.

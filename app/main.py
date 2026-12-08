@@ -32,6 +32,16 @@ async def chat(req: ChatRequest) -> ChatResponse:
     return resp
 
 
+@app.get("/metrics")
+async def metrics():
+    """Live business metrics since start: containment and fallback/handoff rates."""
+    m = dict(agent.metrics)
+    turns = max(m.get("turns", 0), 1)
+    return {**m, "handoff_rate": round(m.get("handoffs", 0) / turns, 3),
+            "not_understood_rate": round(m.get("not_understood", 0) / turns, 3),
+            "containment_rate": round(1 - m.get("handoffs", 0) / turns, 3)}
+
+
 @app.post("/reset")
 async def reset(body: dict):
     agent.reset(body.get("session_id", ""))

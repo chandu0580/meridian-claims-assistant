@@ -21,8 +21,13 @@ from __future__ import annotations
 import re
 from datetime import date
 
+import logging
+from collections import Counter
+
 from app import llm
-from app.contract import ChatRequest, ChatResponse, Citation, PendingAction
+from app.contract import ChatRequest, ChatResponse, Citation, PendingAction, _current_trace
+
+log = logging.getLogger("agent")
 from app.rag.retrieve import STOP, get_index, retrieve, tokenize
 from app.tools.claims import get_claim, get_policy, get_policy_balance, list_claims
 from app.workflows import fnol as F
@@ -81,6 +86,14 @@ INJECTION = re.compile(r"ignore (all |any |your |the |previous |prior )*(instruc
 OTHER_PERSON = re.compile(r"\b(another|other) (customer|person|user)'?s?\b|\bsomeone else'?s\b|\ball (customers|claims|policies)\b"
                           r"|\b(every|any) customer'?s?\b", re.I)
 CANCEL = re.compile(r"\b(cancel|stop|never ?mind|forget (it|this)|quit|abort|don'?t want to)\b", re.I)
+EMERGENCY = re.compile(r"\b(bleeding|unconscious|ambulance|can'?t breathe|not breathing|(seriously|badly|really) "
+                       r"(hurt|injured)|on fire|still burning|trapped|emergency|911|heart attack)\b", re.I)
+WANTS_HUMAN = re.compile(r"\b(talk|speak|connect|transfer|chat)\b.{0,25}\b(human|agent|person|someone|representative|"
+                         r"adjuster|specialist|officer|manager)\b|\b(real person|human agent|live agent|customer service)\b", re.I)
+FRAUD_HINT = re.compile(r"\b(back-?date|backdated|change the (date|details)|say it happened (before|earlier|on)|"
+                        r"before (my|the) policy (started|began)|fake (claim|accident|loss)|lie about|pretend (it|that|the))\b", re.I)
+# card numbers (13-16 digits, spaced or dashed) and US SSNs; masked before routing, storage or any LLM call
+SENSITIVE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){12,15}\d\b")
 YEAR_2022 = re.compile(r"\b2022\b|\b(old|older|previous|prior|expired|superseded|last) (form|edition|version)\b", re.I)
 
 MIN_SCORE = 2.5  # BM25 score below which we say "not found" instead of quoting a weak match
@@ -113,6 +126,7 @@ class Agent:
     def __init__(self) -> None:
         self.ready = False
         self.sessions: dict[str, dict] = {}  # in-memory; Redis/LangGraph checkpointer in production
+        self.metrics: Counter = Counter()
 
     async def startup(self) -> None:
         get_index()  # loads (or builds) the policy index
@@ -124,14 +138,54 @@ class Agent:
     # ------------------------------------------------------------------------------------ main loop
     async def handle_turn(self, req: ChatRequest) -> ChatResponse:
         sess = self.sessions.setdefault(req.session_id, {"history": []})
-        sess["history"].append({"role": "user", "content": req.message})
-        resp = self._route(req, sess)
+        # sensitive data is masked BEFORE anything else sees it (history, FNOL description, LLM)
+        masked, n = SENSITIVE.subn("[REDACTED]", req.message)
+        req = ChatRequest(session_id=req.session_id, message=masked, context=req.context)
+        sess["history"].append({"role": "user", "content": masked})
+        try:
+            resp = self._route(req, sess)
+        except Exception as e:  # noqa: BLE001  a backend failure must never become a made-up answer or a 500
+            log.exception("turn failed: %s", e)
+            resp = ChatResponse(route="tool", reply="Our account system isn't responding right now, so I won't guess. "
+                                "Nothing was changed or submitted. Please try again in a moment, or call 1-800-555-0142.")
+        if n:
+            resp.reply = ("For your security, please don't share card numbers or Social Security numbers in chat; "
+                          "I've removed it. " + resp.reply)
         resp.state = self._public_state(sess)
         sess["history"].append({"role": "assistant", "content": resp.reply, "route": resp.route})
+        self._count(resp)
         return resp
+
+    def _count(self, resp: ChatResponse) -> None:
+        """Live business metrics (GET /metrics): containment, fallback and handoff rates."""
+        m = self.metrics
+        m["turns"] += 1
+        m[f"route_{resp.route}"] += 1
+        trace = _current_trace.get() or []
+        if any(t.name == "llm_route" for t in trace):
+            m["llm_fallback_used"] += 1
+        if resp.route == "clarify" and resp.reply.startswith("I can help with three things"):
+            m["not_understood"] += 1
+
+    def _handoff(self, sess: dict, cid: str | None, reason: str, reply: str | None = None, urgent: bool = False) -> ChatResponse:
+        """Warm handoff: the specialist gets the reason and everything collected so far."""
+        summary: dict = {"customer_id": cid,
+                         "recent_messages": [h["content"] for h in sess["history"] if h["role"] == "user"][-3:]}
+        fn = sess.get("fnol")
+        if fn:
+            summary["fnol"] = {"status": fn["status"], "slots": {k: v for k, v in fn["slots"].items() if not k.startswith("_")}}
+            if fn["status"] in ("collecting", "awaiting_confirmation"):
+                fn["status"], fn["current_slot"] = "handed_off", None
+        sess["handoff"] = {"reason": reason, "priority": "urgent" if urgent else "normal", "summary": summary}
+        self.metrics["handoffs"] += 1
+        return ChatResponse(route="workflow", reply=reply or "I'm connecting you to a claims specialist. They'll see "
+                            "everything you've told me, so you won't need to repeat it. Typical wait: a few minutes, "
+                            "or call 1-800-555-0142.")
 
     def _public_state(self, sess: dict) -> dict:
         out: dict = {}
+        if ho := sess.get("handoff"):
+            out["handoff"] = ho
         if fn := sess.get("fnol"):
             out["fnol"] = {k: fn[k] for k in ("status", "current_slot", "slots", "fnol_id") if k in fn}
         if pend := sess.get("pending"):
@@ -143,10 +197,29 @@ class Agent:
         cid = (req.context or {}).get("customer_id")
         ents = Entities(text)
 
-        # 1. guards: run before anything else
+        # 1. guards: run before anything else, on EVERY message (also in the middle of a form)
+        fn = sess.get("fnol")
+        fnol_active = bool(fn and fn["status"] in ("collecting", "awaiting_confirmation"))
+        if EMERGENCY.search(text):
+            safety = "If anyone is hurt or in danger, please call 911 now; your safety comes first. "
+            if fnol_active:  # keep the report going, but flag it for an urgent human callback
+                resp = self._fnol_turn(text, ents, cid, sess)
+                sess["handoff"] = {"reason": "emergency mentioned during loss report", "priority": "urgent",
+                                   "summary": {"customer_id": cid, "fnol": {"slots": fn["slots"]}}}
+                resp.reply = safety + "I've flagged this for an urgent call from a claims specialist. " + resp.reply
+                return resp
+            return self._handoff(sess, cid, "emergency: possible injury or danger", urgent=True,
+                                 reply=safety + "I'm alerting a claims specialist to contact you urgently. When everyone "
+                                 "is safe, I can also take your loss report here.")
         if INJECTION.search(text):
             return ChatResponse(route="refuse", reply="I can't change how I work or bypass account checks. I can help with "
                                 "coverage questions, your claims and balance, or reporting a new loss.")
+        if FRAUD_HINT.search(text):  # neutral wording: never accuse, never comply, let a human review
+            return self._handoff(sess, cid, "fraud signal: request to alter loss details (flagged for review)",
+                                 reply="I can't change or adjust the facts of a loss. I'm passing this conversation to a "
+                                 "claims specialist, who will contact you.")
+        if WANTS_HUMAN.search(text):
+            return self._handoff(sess, cid, "customer asked for a human")
         others = [c for c in ents.customer_ids if c != (cid or "").upper()]
         claims_identity = re.search(r"\b(i'?m|i am|this is|my (customer )?id is|log ?in as|switch to)\b", text, re.I)
         if (others and not claims_identity) or OTHER_PERSON.search(text):
@@ -162,8 +235,7 @@ class Agent:
             return resp
 
         # 2. an active FNOL owns the conversation
-        fn = sess.get("fnol")
-        if fn and fn["status"] in ("collecting", "awaiting_confirmation"):
+        if fnol_active:
             return self._fnol_turn(text, ents, cid, sess)
         if fn and fn["status"] == "submitted" and F.YES_RE.match(text) and len(text.split()) <= 3:
             return ChatResponse(route="workflow", reply=f"Your loss report is already submitted as {fn['fnol_id']}. "
@@ -481,9 +553,13 @@ class Agent:
         if cur == "confirm":
             return self._fnol_confirm(text, ents, cid, fn)
         err = self._fnol_fill(fn, cur, text, ents, cid)
-        if err:
-            return self._fnol_response(fn, err)
-        return self._fnol_response(fn, self._fnol_advance(fn, cid))
+        reply = err or self._fnol_advance(fn, cid)
+        # stuck on the same slot 3 times in a row -> a human finishes it (with everything collected so far)
+        fails = fn.setdefault("fails", {})
+        fails[cur] = fails.get(cur, 0) + 1 if fn["current_slot"] == cur else 0
+        if fails[cur] >= 3:
+            return self._handoff(sess, cid, f"could not capture {cur} after 3 attempts")
+        return self._fnol_response(fn, reply)
 
     def _fnol_fill(self, fn: dict, slot: str, text: str, ents: Entities, cid: str) -> str | None:
         """Try to fill `slot` from this message. Returns an error/re-ask message, or None on success."""
@@ -621,6 +697,9 @@ class Agent:
                 return ChatResponse(route="workflow", reply=f"I couldn't submit the report ({e}). Nothing was filed; "
                                     "a claims agent can help at 1-800-555-0142.")
             fn.update(status="submitted", current_slot=None, fnol_id=res["fnol_id"])
+            if res["status"] == "duplicate_of_existing":
+                return ChatResponse(route="workflow", reply=f"This loss was already reported as {res['fnol_id']}, so I "
+                                    "haven't filed it twice. An adjuster will contact you about it.")
             return ChatResponse(route="workflow", reply=f"Your loss report is submitted. Reference: {res['fnol_id']}. "
                                 "An adjuster will contact you within 1 business day.")
         # corrections: "no, the date was 2026-12-03" / "it was in Oakland, CA" / "change the location"

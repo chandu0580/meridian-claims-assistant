@@ -84,6 +84,15 @@ def test_without_llm_unknown_message_is_a_safe_clarify(monkeypatch):
         assert r["route"] == "clarify" and r["tool_calls"] == []
 
 
+def test_database_down_never_invents_an_answer(monkeypatch):
+    import app.tools.claims as claims
+    monkeypatch.setattr(claims, "DB_PATH", "does/not/exist.db")
+    with TestClient(app) as client:
+        r = chat(client, "u4", "What's my balance?")
+        assert "isn't responding" in r["reply"] and "$" not in r["reply"]
+        assert r["tool_calls"][0]["status"] == "error"
+
+
 def test_fnol_submits_only_after_yes():
     with TestClient(app) as client:
         chat(client, "u2", "My car was rear-ended yesterday in San Jose, CA. Policy P-CA-AU-55102")

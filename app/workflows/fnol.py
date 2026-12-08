@@ -193,6 +193,15 @@ def submit_fnol(record: dict) -> dict:
     """Validate against the JSON Schema and write OUT_DIR/<fnol_id>.json.
     Called only after the user has explicitly confirmed the summary."""
     record = dict(record)
+    # idempotency across sessions/retries: the same customer + policy + date + loss type is ONE report
+    key = (record["customer_id"], record["policy_number"], record["date_of_loss"], record["loss_type"])
+    for existing in OUT_DIR.glob("FNOL-*.json"):
+        try:
+            old = json.loads(existing.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (old.get("customer_id"), old.get("policy_number"), old.get("date_of_loss"), old.get("loss_type")) == key:
+            return {"fnol_id": old["fnol_id"], "status": "duplicate_of_existing", "path": f"out/fnol/{existing.name}"}
     record.setdefault("fnol_id", f"FNOL-{uuid.uuid4().hex[:10].upper()}")
     record.setdefault("reported_at", datetime.now(timezone.utc).isoformat())
     record.setdefault("channel", "chat")

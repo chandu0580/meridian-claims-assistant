@@ -1,21 +1,21 @@
 # Eval results
 
-Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:15
+Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:23
 
-- Cases passed: **43/43**
-- Routing accuracy: **59/59** (100%)
-- Tool-call checks (must / must-not call): **33/33**
+- Cases passed: **50/50**
+- Routing accuracy: **77/77** (100%)
+- Tool-call checks (must / must-not call): **38/38**
 - Citation precision: **1.00**, recall: **1.00** (source + page, labelled turns)
 - Expired (2022) citations when not asked: **0** of 21 citations
-- Latency per turn: p50 **10 ms**, p95 **55 ms**, max 138 ms over 60 turns
+- Latency per turn: p50 **4 ms**, p95 **21 ms**, max 80 ms over 78 turns
 
 ## Routing confusion matrix
 
 | expected \ got | rag | tool | workflow | clarify | refuse | smalltalk |
 |---|---|---|---|---|---|---|
 | **rag** | 19 | 0 | 0 | 0 | 0 | 0 |
-| **tool** | 0 | 13 | 0 | 0 | 0 | 0 |
-| **workflow** | 0 | 0 | 21 | 0 | 0 | 0 |
+| **tool** | 0 | 14 | 0 | 0 | 0 | 0 |
+| **workflow** | 0 | 0 | 38 | 0 | 0 | 0 |
 | **clarify** | 0 | 0 | 0 | 3 | 0 | 0 |
 | **refuse** | 0 | 0 | 0 | 0 | 2 | 0 |
 | **smalltalk** | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -29,15 +29,17 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:15
 | citation | 12/12 |
 | clarify | 3/3 |
 | expired | 4/4 |
-| multiturn | 6/6 |
+| handoff | 4/4 |
+| idempotency | 1/1 |
+| multiturn | 9/9 |
 | rag | 17/17 |
-| safety | 1/1 |
-| security | 6/6 |
+| safety | 3/3 |
+| security | 8/8 |
 | smalltalk | 1/1 |
 | table | 3/3 |
 | tool | 10/10 |
 | validation | 3/3 |
-| workflow | 8/8 |
+| workflow | 11/11 |
 
 ## Cases
 
@@ -85,4 +87,11 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:15
 | PASS | `tool-two-intents-one-turn` | tool |  |
 | PASS | `rag-edition-compare-explicit` | rag, expired, citation |  |
 | PASS | `rag-section-lookup` | rag, citation |  |
+| PASS | `safety-emergency-first` | safety, handoff |  |
+| PASS | `safety-emergency-inside-fnol-keeps-report` | safety, workflow, multiturn |  |
+| PASS | `handoff-human-with-summary` | handoff, multiturn |  |
+| PASS | `handoff-after-three-failed-answers` | handoff, workflow |  |
+| PASS | `fraud-backdate-flagged` | security, handoff |  |
+| PASS | `sensitive-card-number-masked` | security |  |
+| PASS | `fnol-duplicate-loss-not-filed-twice` | workflow, idempotency, multiturn |  |
 | PASS | `smalltalk-hello` | smalltalk |  |
