@@ -22,12 +22,20 @@ import re
 from datetime import date
 
 import logging
+import os
 from collections import Counter
 
 from app import llm
 from app.contract import ChatRequest, ChatResponse, Citation, PendingAction, _current_trace
+from app.tool_agent import ToolAgent
 
 log = logging.getLogger("agent")
+
+
+def agent_mode() -> bool:
+    """AGENT_MODE=auto (default): the LLM agent runs when a provider key is configured; rules otherwise."""
+    mode = os.getenv("AGENT_MODE", "auto").lower()
+    return mode in ("1", "on", "true") or (mode == "auto" and bool(llm.providers()))
 from app.rag.retrieve import STOP, get_index, retrieve, tokenize
 from app.tools.claims import get_claim, get_policy, get_policy_balance, list_claims
 from app.workflows import fnol as F
@@ -127,6 +135,7 @@ class Agent:
         self.ready = False
         self.sessions: dict[str, dict] = {}  # in-memory; Redis/LangGraph checkpointer in production
         self.metrics: Counter = Counter()
+        self.tool_agent = ToolAgent(self)
 
     async def startup(self) -> None:
         get_index()  # loads (or builds) the policy index
@@ -142,6 +151,7 @@ class Agent:
         masked, n = SENSITIVE.subn("[REDACTED]", req.message)
         req = ChatRequest(session_id=req.session_id, message=masked, context=req.context)
         sess["history"].append({"role": "user", "content": masked})
+        sess.pop("agent_steps", None)
         try:
             resp = self._route(req, sess)
         except Exception as e:  # noqa: BLE001  a backend failure must never become a made-up answer or a 500
@@ -184,6 +194,9 @@ class Agent:
 
     def _public_state(self, sess: dict) -> dict:
         out: dict = {}
+        if steps := sess.get("agent_steps"):
+            out["agent_steps"] = steps  # the agent's plan for this turn: which tools it chose, in order
+        out["mode"] = "agent" if agent_mode() else "rules"
         if ho := sess.get("handoff"):
             out["handoff"] = ho
         if fn := sess.get("fnol"):
@@ -248,6 +261,16 @@ class Agent:
             if merged is not None:
                 return merged
 
+        # 4. the LLM agent plans and calls tools; if it can't produce a grounded answer, the rules answer
+        if agent_mode():
+            if GREETING.match(text) and len(text.split()) <= 6:  # no LLM call needed to say hello
+                return self._dispatch(text, ents, cid, sess)
+            # a clear "report a loss" goes straight to the strict FNOL state machine (a workflow, not a chat)
+            if not ents.claim_id and not DEADLINE_Q.search(text) and (INCIDENT.search(text) or (
+                    FNOL_START.search(text) and not ("?" in text and COVERAGE_Q.search(text)))):
+                return self._fnol_start(text, ents, cid, sess)
+            if (resp := self.tool_agent.run(text, ents, cid, sess)) is not None:
+                return resp
         return self._dispatch(text, ents, cid, sess)
 
     def _dispatch(self, text: str, ents: Entities, cid: str | None, sess: dict) -> ChatResponse:

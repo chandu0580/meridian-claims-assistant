@@ -1,6 +1,7 @@
 # Meridian Mutual: Insurance Claims Assistant (Buildathon Brief 1)
 
-A chat API that:
+A **tool-calling agent** behind a chat API. The LLM plans and picks tools, and code guards identity, filters and
+every number. It:
 - answers **policy coverage** questions from the policy PDFs, with exact file and page citations;
 - answers **live account questions** (claim status, deductible remaining, balance) from SQLite;
 - takes a **First Notice of Loss** report through a validated, confirm-before-submit conversation.
@@ -22,7 +23,14 @@ commands with `python -m ...`.
 
 Optional: `FAKE_TODAY=2026-12-08` pins "today" (used for "yesterday" and for future-date checks).
 
-Optional LLM fallback router (off by default): copy `.env.example` to `.env` and set `SARVAM_API_KEY`, and/or an
+**Agent mode:** copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The LLM agent loop then runs (`AGENT_MODE=auto`),
+and each response shows the agent's plan in `state.agent_steps`. Without a key, the deterministic router answers with the
+same tools. Eval results:
+- Agent mode (Sarvam): **48/50** ([evals/results_agent.md](evals/results_agent.md)). It is LLM-dependent, so the score varies by a
+  few cases between runs.
+- Rules mode: **50/50**.
+
+Also: an LLM fallback for the rules mode (`AGENT_MODE=off`). Copy `.env.example` to `.env` and set `SARVAM_API_KEY`, and/or an
 OpenAI-compatible `OPENAI_BASE_URL`/`OPENAI_API_KEY`. It only *classifies* messages the rules can't route; see
 ARCHITECTURE.md. Its evals: `python evals/run_evals.py --cases evals/cases_llm.json --out evals/results_llm.md` (5/5).
 

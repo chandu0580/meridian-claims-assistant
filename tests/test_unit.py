@@ -5,6 +5,8 @@ import os
 from datetime import date
 
 os.environ.setdefault("FAKE_TODAY", "2026-12-08")
+os.environ["AGENT_MODE"] = "off"     # unit tests are deterministic: no network, no LLM
+os.environ["LLM_FALLBACK"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

@@ -1,10 +1,32 @@
 # Architecture: Meridian claims assistant
 
-**Principle: decide in code, quote from documents.** Live values come only from SQL tools, coverage wording
-only from the policy PDFs, and every number in a reply is a tool result or a verbatim quote.
+**Principle: the LLM plans; code guards.** Live values come only from SQL tools, coverage wording only from the
+policy PDFs, and every number in a reply must appear in a tool result.
 
-## Routing design (30%)
-A deterministic, ordered router in `app/agent.py`. Every decision is visible in `route` and `tool_calls`.
+## It is an agent: an LLM tool-calling loop (`app/tool_agent.py`)
+```
+code guards ─► LLM agent loop (≤5 steps): think → call tool → code executes → observe → … → final answer
+            ─► grounding gate ─► reply        (any failure → the deterministic router answers instead)
+```
+- **Tools the LLM chooses from:**
+  - read: `search_policy`, `get_claim`, `list_claims`, `get_policy_balance`, `get_policy`;
+  - hand-off to code: `start_loss_report` (FNOL state machine), `ask_user` (clarify), `handoff_to_human`.
+- **Model:** Sarvam `sarvam-105b-conversations` with native function calling. An OpenAI-compatible provider is tried first, with a circuit breaker.
+- **Example plan.** "Does my car policy pay for a rental?" → `get_policy` (finds the CA Auto policy) → `search_policy(CA, Auto)` →
+  a cited answer. The plan is exposed in `state.agent_steps`.
+- **Code guards the LLM can't override:**
+  1. `customer_id` is injected by code.
+  2. The 2026-only filter is applied in code. 2022 is allowed only if the user wrote it.
+  3. **Provenance:** a search whose state or product didn't come from the user's words or their own policies is rejected,
+     which forces `ask_user`.
+  4. **Grounding:** every number in the answer must appear in a tool result, and a coverage claim needs a citation.
+     If either check fails, the answer is blocked and the deterministic router replies.
+  5. A clear "report a loss" goes straight to the strict FNOL workflow.
+- **Modes:** `AGENT_MODE=auto` (the default) runs the agent when a key is configured. With no key (e.g. a grader without
+  secrets), the deterministic router below handles everything with the same tools.
+
+## Guards and the deterministic router (`app/agent.py`)
+The deterministic router is also the fallback. Every decision is visible in `route` and `tool_calls`.
 
 1. **Guards first, on every message (also mid-form):**
    - Card numbers and SSNs are masked.
