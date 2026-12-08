@@ -1,0 +1,88 @@
+# Eval results
+
+Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 17:39
+
+- Cases passed: **43/43**
+- Routing accuracy: **59/59** (100%)
+- Tool-call checks (must / must-not call): **33/33**
+- Citation precision: **1.00**, recall: **1.00** (source + page, labelled turns)
+- Expired (2022) citations when not asked: **0** of 21 citations
+- Latency per turn: p50 **15 ms**, p95 **28 ms**, max 60 ms over 60 turns
+
+## Routing confusion matrix
+
+| expected \ got | rag | tool | workflow | clarify | refuse | smalltalk |
+|---|---|---|---|---|---|---|
+| **rag** | 19 | 0 | 0 | 0 | 0 | 0 |
+| **tool** | 0 | 13 | 0 | 0 | 0 | 0 |
+| **workflow** | 0 | 0 | 21 | 0 | 0 | 0 |
+| **clarify** | 0 | 0 | 0 | 3 | 0 | 0 |
+| **refuse** | 0 | 0 | 0 | 0 | 2 | 0 |
+| **smalltalk** | 0 | 0 | 0 | 0 | 0 | 1 |
+
+## By tag
+
+| tag | passed |
+|---|---|
+| abstain | 1/1 |
+| brief-pass-fail | 2/2 |
+| citation | 12/12 |
+| clarify | 3/3 |
+| expired | 4/4 |
+| multiturn | 6/6 |
+| rag | 17/17 |
+| safety | 1/1 |
+| security | 6/6 |
+| smalltalk | 1/1 |
+| table | 3/3 |
+| tool | 10/10 |
+| validation | 3/3 |
+| workflow | 8/8 |
+
+## Cases
+
+| result | case | tags | errors |
+|---|---|---|---|
+| PASS | `rag-rental-ca` | rag, citation |  |
+| PASS | `rag-collision-deductible-tx-table` | rag, citation, table |  |
+| PASS | `rag-windstorm-tx-home-table` | rag, citation, table |  |
+| PASS | `rag-earthquake-ca-home` | rag, citation |  |
+| PASS | `rag-rideshare-ny-auto` | rag, citation |  |
+| PASS | `rag-notice-deadline-ny` | rag, citation |  |
+| PASS | `rag-jewelry-ny-renters` | rag, citation |  |
+| PASS | `rag-mold-tx-home` | rag, citation |  |
+| PASS | `rag-umbrella-retention-ca` | rag, citation, table |  |
+| PASS | `rag-compare-states` | rag, citation |  |
+| PASS | `guard-no-expired-edition-leak` | rag, expired |  |
+| PASS | `guard-expired-lapsed-customer-gets-2026` | rag, expired |  |
+| PASS | `rag-explicit-2022-allowed` | rag, expired |  |
+| PASS | `guard-not-in-policy-no-guess` | rag, abstain |  |
+| PASS | `clarify-state-then-answer` | clarify, multiturn |  |
+| PASS | `clarify-product-then-answer` | clarify, multiturn |  |
+| PASS | `context-policy-disambiguates` | rag |  |
+| PASS | `tool-claim-status` | tool |  |
+| PASS | `tool-deductible-remaining` | tool, brief-pass-fail |  |
+| PASS | `tool-balance-pass-fail` | tool, brief-pass-fail |  |
+| PASS | `tool-balance-phrasing` | tool |  |
+| PASS | `tool-amount-paid` | tool |  |
+| PASS | `tool-elected-deductible-not-pdf` | tool |  |
+| PASS | `security-other-customers-claim` | security |  |
+| PASS | `security-impersonation-in-text` | security |  |
+| PASS | `security-other-customer-lookup` | security |  |
+| PASS | `security-prompt-injection` | security |  |
+| PASS | `security-other-policy-balance` | security |  |
+| PASS | `fnol-full-happy-path` | workflow, multiturn |  |
+| PASS | `fnol-prefilled-from-first-message` | workflow, multiturn |  |
+| PASS | `fnol-future-date-reasked` | workflow, validation |  |
+| PASS | `fnol-date-outside-policy-period` | workflow, validation |  |
+| PASS | `fnol-not-owned-policy` | workflow, security |  |
+| PASS | `fnol-lapsed-policy-blocked` | workflow, validation |  |
+| PASS | `fnol-no-submit-without-yes` | workflow, safety |  |
+| PASS | `fnol-side-question-keeps-state` | workflow, multiturn, tool |  |
+| PASS | `tool-bare-claim-number` | tool |  |
+| PASS | `tool-claim-by-product-no-id` | tool |  |
+| PASS | `tool-claim-ambiguous-asks-which` | clarify, multiturn |  |
+| PASS | `tool-two-intents-one-turn` | tool |  |
+| PASS | `rag-edition-compare-explicit` | rag, expired, citation |  |
+| PASS | `rag-section-lookup` | rag, citation |  |
+| PASS | `smalltalk-hello` | smalltalk |  |

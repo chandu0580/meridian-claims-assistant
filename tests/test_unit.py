@@ -1,0 +1,79 @@
+"""Fast in-process tests (no server needed):  uv run pytest -q"""
+from __future__ import annotations
+
+import os
+from datetime import date
+
+os.environ.setdefault("FAKE_TODAY", "2026-12-08")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import app  # noqa: E402
+from app.rag.retrieve import retrieve  # noqa: E402
+from app.tools.claims import get_claim, get_policy_balance  # noqa: E402
+from app.workflows import fnol as F  # noqa: E402
+
+
+def chat(client, sid, msg, cid="C-1042"):
+    return client.post("/chat", json={"session_id": sid, "message": msg, "context": {"customer_id": cid}}).json()
+
+
+def test_deductible_remaining_is_computed_in_code():
+    c = get_claim("#8821", "C-1042")
+    assert c["found"] and c["deductible_remaining"] == 587.5
+
+
+def test_other_customers_claim_looks_like_not_found():
+    assert get_claim("9104", "C-1042") == {"found": False, "claim_id": "9104"}
+
+
+def test_balance_scoped_to_customer():
+    assert get_policy_balance("C-1042", "P-TX-HO-77311")["found"] is False
+    assert get_policy_balance("C-1042")["total_balance_due"] == 1284.37
+
+
+def test_retrieval_never_returns_expired_edition_with_current_filter():
+    hits = retrieve("rental car per day", {"state": "CA", "product": "Auto", "is_current": True})
+    assert hits and all(h["edition_year"] == 2026 for h in hits)
+    assert hits[0]["source"] == "CA_Auto_2026.pdf" and hits[0]["page"] == 5
+
+
+def test_table_row_keeps_its_label():
+    hits = retrieve("collision deductible", {"state": "TX", "product": "Auto", "is_current": True})
+    assert "Collision - Standard Deductible: $1,000" in hits[0]["text"]
+
+
+def test_date_validation():
+    eff, exp, today = date(2026, 3, 1), date(2027, 2, 28), date(2026, 12, 8)
+    assert F.validate_date_of_loss(date(2026, 12, 9), eff, exp, today) is not None   # future
+    assert F.validate_date_of_loss(date(2026, 2, 1), eff, exp, today) is not None    # before policy
+    assert F.validate_date_of_loss(date(2026, 12, 1), eff, exp, today) is None
+
+
+def test_parsers():
+    assert F.parse_location("San Jose, CA 95112") == {"city": "San Jose", "state": "CA", "zip": "95112"}
+    assert F.parse_location("Austin, Texas")["state"] == "TX"
+    assert F.parse_location("policy P-CA-AU-55102 in San Jose, CA", strict=True)["zip"] is None
+    assert F.classify_loss("hail cracked the windshield") == "hail"
+    assert F.classify_loss("someone stole my bike") == "theft"
+    assert F.parse_injuries("no one was hurt") is False
+    assert F.parse_injuries("yes, my passenger") is True
+
+
+def test_balance_question_never_searches_pdfs():
+    with TestClient(app) as client:
+        r = chat(client, "u1", "What's my balance?")
+        names = [t["name"] for t in r["tool_calls"]]
+        assert r["route"] == "tool" and "get_policy_balance" in names and "retrieve" not in names
+        assert "$1,284.37" in r["reply"]
+
+
+def test_fnol_submits_only_after_yes():
+    with TestClient(app) as client:
+        chat(client, "u2", "My car was rear-ended yesterday in San Jose, CA. Policy P-CA-AU-55102")
+        r = chat(client, "u2", "no injuries")
+        assert r["pending_action"]["name"] == "submit_fnol"
+        assert not any(t["name"] == "submit_fnol" for t in r["tool_calls"])
+        r = chat(client, "u2", "yes")
+        assert [t["name"] for t in r["tool_calls"]] == ["submit_fnol"]
+        assert r["state"]["fnol"]["status"] == "submitted"
