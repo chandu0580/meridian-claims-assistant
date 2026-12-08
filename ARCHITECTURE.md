@@ -57,9 +57,19 @@ A deterministic, ordered router in `app/agent.py`. Every decision is visible in 
 | Qdrant + embeddings | In-process BM25 | 234 units. Questions use exact policy terms. Filters behave like Qdrant payload filters, so moving to Qdrant is a change to `retrieve()` only. |
 | LLM via Ollama | No LLM in the answer path | Answers are **extractive quotes**, so there is no hallucinated number, latency is 15 ms (p50), and the service runs anywhere with no GPU. |
 
-**Where an LLM would plug in:** as a *fallback* intent and slot extractor when the rules return `clarify`. It would
-emit strict JSON (`{"intent", "state", "product", "claim_id"}`) that the same code validates. An LLM could also rephrase
-quotes into friendlier wording, with a check that every number in the output appears in the quote.
+**Optional LLM fallback router (`app/llm.py`): built, and off unless a key is set.**
+- **When it runs.** Only when the rules find no intent.
+- **What it does.** It *classifies* the message and nothing more. It returns JSON
+  (`{"intent","state","product","claim_id"}`), and code validates it: unknown intents are rejected and junk values are nulled.
+  The same code paths (retrieve, SQL tools, FNOL) then do the work. The LLM never writes an answer or a number.
+- **Provider chain.** An OpenAI-compatible endpoint first, then **Sarvam** (`sarvam-105b-conversations`, about 0.3 to 1 s),
+  the model family Yellow.ai's VOX uses. If every provider fails, the turn falls back to the safe `clarify`.
+- **Tracing.** Each call is traced as the `llm_route` tool.
+- **Privacy.** Only the message text is sent: no DB rows and no customer ids.
+- **Effect on evals.**
+  - The core suite scores 43/43 with the LLM on **and** off.
+  - The LLM-only set (`evals/cases_llm.json`) scores 5/5. It covers slang ("dinged my ride" → FNOL),
+    "any news on 8821" → `get_claim`, plain-language coverage questions → cited RAG, and off-topic → `refuse`.
 
 ## Evals
 `evals/run_evals.py` is a black-box run through the contract: 43 labelled cases, 60 turns. Latest run (`evals/results.md`):
@@ -71,7 +81,8 @@ quotes into friendlier wording, with a check that every number in the output app
 The run also reports a routing confusion matrix and results by tag. Unit tests: `pytest tests/`.
 
 ## Known failure modes
-- **Keyword router:** unusual phrasing falls back to a generic `clarify`. That is safe, but takes an extra turn. Fix: the LLM fallback above.
+- **Keyword router:** unusual phrasing falls back to a generic `clarify` (safe, but an extra turn). The LLM fallback
+  covers most of these cases when a key is set. A message that wrongly *matches* a rule never reaches the LLM.
 - **Extractive answers:** they can't synthesise across sections ("what is my total exposure?"), and the wording is stiff.
 - **Multi-intent:** only claim plus balance in one turn is supported.
 - **Dates and locations:** only common formats are parsed (ISO, US mm/dd/yyyy, "Dec 3", "yesterday"). Anything else is re-asked.

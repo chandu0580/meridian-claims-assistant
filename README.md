@@ -22,6 +22,10 @@ commands with `python -m ...`.
 
 Optional: `FAKE_TODAY=2026-12-08` pins "today" (used for "yesterday" and for future-date checks).
 
+Optional LLM fallback router (off by default): copy `.env.example` to `.env` and set `SARVAM_API_KEY`, and/or an
+OpenAI-compatible `OPENAI_BASE_URL`/`OPENAI_API_KEY`. It only *classifies* messages the rules can't route; see
+ARCHITECTURE.md. Its evals: `python evals/run_evals.py --cases evals/cases_llm.json --out evals/results_llm.md` (5/5).
+
 ## Try it
 
 ```bash

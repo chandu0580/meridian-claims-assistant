@@ -1,13 +1,13 @@
 # Eval results
 
-Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 17:39
+Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:15
 
 - Cases passed: **43/43**
 - Routing accuracy: **59/59** (100%)
 - Tool-call checks (must / must-not call): **33/33**
 - Citation precision: **1.00**, recall: **1.00** (source + page, labelled turns)
 - Expired (2022) citations when not asked: **0** of 21 citations
-- Latency per turn: p50 **15 ms**, p95 **28 ms**, max 60 ms over 60 turns
+- Latency per turn: p50 **10 ms**, p95 **55 ms**, max 138 ms over 60 turns
 
 ## Routing confusion matrix
 

@@ -68,6 +68,22 @@ def test_balance_question_never_searches_pdfs():
         assert "$1,284.37" in r["reply"]
 
 
+def test_llm_output_is_validated_before_use():
+    from app.llm import validate
+    assert validate('{"intent":"claim_status","state":"ZZ","product":"Boat","claim_id":"88a"}') == {
+        "intent": "claim_status", "state": None, "product": None, "claim_id": None}
+    assert validate('```json\n{"intent":"balance"}\n```')["intent"] == "balance"
+    assert validate('{"intent":"transfer_money"}') is None      # unknown intent is rejected
+    assert validate("I think it's a balance question") is None  # no JSON -> safe clarify
+
+
+def test_without_llm_unknown_message_is_a_safe_clarify(monkeypatch):
+    monkeypatch.setenv("LLM_FALLBACK", "0")
+    with TestClient(app) as client:
+        r = chat(client, "u3", "tell me a joke")
+        assert r["route"] == "clarify" and r["tool_calls"] == []
+
+
 def test_fnol_submits_only_after_yes():
     with TestClient(app) as client:
         chat(client, "u2", "My car was rear-ended yesterday in San Jose, CA. Policy P-CA-AU-55102")

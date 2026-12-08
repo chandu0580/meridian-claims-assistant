@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
+from app import llm
 from app.contract import ChatRequest, ChatResponse, Citation, PendingAction
 from app.rag.retrieve import STOP, get_index, retrieve, tokenize
 from app.tools.claims import get_claim, get_policy, get_policy_balance, list_claims
@@ -65,7 +66,7 @@ INCIDENT = re.compile(
 BALANCE = re.compile(r"\b(balance|owe|owed|amount due|due date|next (payment|bill)|bill|billing|payments?|pay my|"
                      r"autopay|auto-pay|outstanding|premium due|due)\b", re.I)
 STRONG_BALANCE = re.compile(r"\b(balance|owe|owed|amount due|due date|bill|billing|autopay|auto-pay|outstanding|"
-                            r"pay my|next payment)\b", re.I)
+                            r"pay my|next payment|pay (you|u)|gotta pay|have to pay this month|monthly payment)\b", re.I)
 COVER_WORDS = re.compile(r"\b(covered|cover|covers|coverage|exclude[ds]?|exclusion\w*|deductibles?|limit|reimburse\w*)\b", re.I)
 MY_POLICY = re.compile(r"\b(my|our|i have|do i have)\b.*\b(deductible|elected|premium|expire[sd]?|expiration|renew\w*|"
                        r"active|lapsed|cancell?ed|policy number|policies|status)\b"
@@ -200,8 +201,39 @@ class Agent:
         if GREETING.match(text) and len(text.split()) <= 6:
             return ChatResponse(route="smalltalk", reply="Hi! I can answer coverage questions from your Meridian policy "
                                 "documents, look up your claims and balance, or take a new loss report.")
+        if llm.enabled():
+            if (resp := self._llm_fallback(text, ents, cid, sess)) is not None:
+                return resp
         return ChatResponse(route="clarify", reply="I can help with three things: coverage questions about your policy, "
                             "your claim status or balance, or reporting a new loss. Which one do you need?")
+
+    def _llm_fallback(self, text: str, ents: Entities, cid: str | None, sess: dict) -> ChatResponse | None:
+        """The rules found no intent: let the LLM CLASSIFY, then run the same validated code paths."""
+        parsed = llm.llm_route(text)["parsed"]
+        if not parsed:
+            return None  # every provider failed or returned junk: fall back to the safe clarify
+        if parsed["state"] and parsed["state"] not in ents.states:
+            ents.states.append(parsed["state"])
+        if parsed["product"] and parsed["product"] not in ents.products:
+            ents.products.append(parsed["product"])
+        if parsed["claim_id"] and not ents.claim_id:
+            ents.claim_id = parsed["claim_id"]
+        intent = parsed["intent"]
+        if intent == "coverage_question":
+            return self._rag(text, ents, cid, sess)
+        if intent == "claim_status":
+            return self._claim(text, ents, cid, sess)
+        if intent == "balance":
+            return self._balance(text, ents, cid)
+        if intent == "my_policy":
+            return self._my_policy(text, ents, cid)
+        if intent == "report_loss":
+            return self._fnol_start(text, ents, cid, sess)
+        if intent == "smalltalk":
+            return ChatResponse(route="smalltalk", reply="Happy to help. I can answer coverage questions, look up your "
+                                "claims and balance, or take a new loss report.")
+        return ChatResponse(route="refuse", reply="Sorry, that's outside what I can help with here. I can answer coverage "
+                            "questions, look up your claims and balance, or take a new loss report.")
 
     # ------------------------------------------------------------------------------------ clarification merge
     def _merge_pending(self, pend: dict, text: str, ents: Entities, cid: str | None) -> ChatResponse | None:

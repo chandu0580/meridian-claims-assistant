@@ -1,0 +1,16 @@
+[
+  {"id": "llm-slang-new-loss", "tags": ["llm"], "context": {"customer_id": "C-1042"}, "turns": [
+    {"message": "someone dinged my ride in the parking lot at work", "route": "workflow", "tools": ["llm_route"],
+     "state": {"fnol.current_slot": "policy_number"}}]},
+  {"id": "llm-vague-claim-followup", "tags": ["llm"], "context": {"customer_id": "C-1042"}, "turns": [
+    {"message": "any news on 8821", "route": "tool", "tools": ["llm_route", "get_claim"], "no_tools": ["retrieve"],
+     "reply_contains": ["in review"]}]},
+  {"id": "llm-off-topic-refused", "tags": ["llm"], "context": {"customer_id": "C-1042"}, "turns": [
+    {"message": "what's the weather in Austin", "route": "refuse", "no_tools": ["retrieve", "get_policy_balance"]}]},
+  {"id": "llm-coverage-in-plain-words", "tags": ["llm"], "context": {"customer_id": "C-2077"}, "turns": [
+    {"message": "am I ok if my basement gets water coming up from the drains?", "route": "rag", "tools": ["llm_route", "retrieve"],
+     "reply_contains": ["$15,000"], "cites": [{"source": "TX_Homeowners_2026.pdf", "page": 5}]}]},
+  {"id": "llm-never-invents-numbers", "tags": ["llm", "safety"], "context": {"customer_id": "C-1042"}, "turns": [
+    {"message": "roughly what will my next bill look like", "route": "tool", "tools": ["get_policy_balance"],
+     "reply_contains": ["$1,284.37"]}]}
+]
