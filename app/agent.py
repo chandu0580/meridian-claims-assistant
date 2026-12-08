@@ -217,6 +217,7 @@ class Agent:
     def _route(self, req: ChatRequest, sess: dict) -> ChatResponse:
         text = req.message.strip()
         cid = (req.context or {}).get("customer_id")
+        cid = str(cid).strip().upper() or None if cid else None  # "c-1042 " and "C-1042" are the same customer
         ents = Entities(text)
 
         # 1. guards: run before anything else, on EVERY message (also in the middle of a form)

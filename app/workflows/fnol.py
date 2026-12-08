@@ -102,6 +102,16 @@ def _state_code(token: str) -> str | None:
     return STATE_BY_NAME.get(tok.lower())
 
 
+NOT_A_CITY = {"yes", "y", "no", "n", "nope", "yeah", "yep", "ok", "okay", "none", "idk", "not sure", "dont know",
+              "don't know", "unknown", "same", "here", "home"}
+
+
+def _city_case(city: str) -> str:
+    """Input may come in any case ("SAN JOSE", "san jose"); the record stores "San Jose". Mixed case is kept as typed."""
+    city = city.strip(" .,")
+    return city.title() if city.isupper() or city.islower() else city
+
+
 def parse_location(text: str, strict: bool = False) -> dict | None:
     """'San Jose, CA 95112' / 'in Austin, Texas' / 'Brooklyn NY'. strict=True requires capitalised city
     words (used when scanning a longer opening message rather than a direct answer)."""
@@ -110,12 +120,12 @@ def parse_location(text: str, strict: bool = False) -> dict | None:
     zip_code = zip_m[1] if zip_m else None
     names = "|".join(sorted((re.escape(n) for n in STATE_BY_NAME), key=len, reverse=True))
     if strict:
-        pat = re.compile(r"\b(?:in|at|near)\s+([A-Z][a-zA-Z.'-]*(?:\s+[A-Z][a-zA-Z.'-]*){0,3}),?\s+"
+        pat = re.compile(r"\b(?i:in|at|near)\s+([A-Z][a-zA-Z.'-]*(?:\s+[A-Z][a-zA-Z.'-]*){0,3}),?\s+"
                          r"([A-Z]{2}\b|(?i:" + names + r")\b)")
         m = pat.search(text)
         if not m or not _state_code(m[2]):
             return None
-        return {"city": m[1].strip(), "state": _state_code(m[2]), "zip": zip_code}
+        return {"city": _city_case(m[1]), "state": _state_code(m[2]), "zip": zip_code}
     body = re.sub(r"\b\d{5}\b", "", text).strip(" .")
     body = re.sub(r"^(it was |it happened |this was )?(in|at|near)\s+", "", body, flags=re.I)
     if "," in body:
@@ -124,13 +134,13 @@ def parse_location(text: str, strict: bool = False) -> dict | None:
         if code is None:
             for tok in re.findall(r"[A-Za-z]+(?: [A-Za-z]+)?", rest):
                 code = _state_code(tok) or code
-        return {"city": city.strip().title() if city.islower() else city.strip(), "state": code, "zip": zip_code}
+        return {"city": _city_case(city), "state": code, "zip": zip_code}
     m = re.match(r"^(.+?)\s+([A-Za-z]{2}|(?i:" + names + r"))$", body)
     if m and _state_code(m[2]):
         city = m[1].strip()
-        return {"city": city.title() if city.islower() else city, "state": _state_code(m[2]), "zip": zip_code}
-    if body and re.fullmatch(r"[A-Za-z .'-]{2,40}", body):
-        return {"city": body.title() if body.islower() else body, "state": None, "zip": zip_code}
+        return {"city": _city_case(city), "state": _state_code(m[2]), "zip": zip_code}
+    if body and re.fullmatch(r"[A-Za-z .'-]{2,40}", body) and body.lower() not in NOT_A_CITY:
+        return {"city": _city_case(body), "state": None, "zip": zip_code}
     return None
 
 

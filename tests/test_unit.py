@@ -104,3 +104,17 @@ def test_fnol_submits_only_after_yes():
         r = chat(client, "u2", "yes")
         assert [t["name"] for t in r["tool_calls"]] == ["submit_fnol"]
         assert r["state"]["fnol"]["status"] == "submitted"
+
+
+def test_input_case_insensitive():
+    """Any casing works: context id, policy numbers, states, cities, yes/no. Output casing is normalised."""
+    from app.workflows import fnol as F
+    assert F.parse_location("SAN JOSE, CA")["city"] == "San Jose"
+    assert F.parse_location("san jose, ca") == {"city": "San Jose", "state": "CA", "zip": None}
+    assert F.parse_location("MY CAR WAS HIT YESTERDAY IN SAN JOSE, CA", strict=True)["state"] == "CA"
+    assert F.parse_location("NO") is None  # a yes/no answer is never a city
+    with TestClient(app) as client:
+        for cid in ("c-1042", " C-1042 ", "C-1042"):
+            r = client.post("/chat", json={"session_id": f"case-{cid}", "message": "STATUS OF CLAIM 8821",
+                                           "context": {"customer_id": cid}}).json()
+            assert r["route"] == "tool" and "In Review" in r["reply"], (cid, r["reply"])
