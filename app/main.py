@@ -25,9 +25,10 @@ async def healthz(response: Response):
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest) -> ChatResponse:
+def chat(req: ChatRequest) -> ChatResponse:
+    # sync handler: FastAPI runs it in its thread pool, so one customer's LLM call (1-3 s) never blocks the others
     trace = start_trace()
-    resp = await agent.handle_turn(req)
+    resp = agent.handle_turn_sync(req)
     resp.tool_calls = trace  # the trace is authoritative; tools record themselves via @traced_tool
     return resp
 

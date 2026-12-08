@@ -49,3 +49,5 @@ P/R 1.00/1.00, 0 expired leaks, p50 4 ms. Results for agent mode are in `evals/r
 - LLM answers vary run to run; the grounding gate blocks wrong numbers, but not every awkward plan.
 - Extractive fallback can't synthesise across sections. Multi-intent supports only claim + balance.
 - Date/location parsing covers common formats only (re-asks otherwise). Sessions are in memory (production: Redis).
+- Concurrency: `/chat` runs each turn in a worker thread (a slow LLM call never blocks other users), with a per-session
+  lock. Tested: a greeting answered in 0.4 s while 4 LLM turns ran in parallel.

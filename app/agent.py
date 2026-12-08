@@ -23,6 +23,7 @@ from datetime import date
 
 import logging
 import os
+import threading
 from collections import Counter
 
 from app import llm
@@ -140,6 +141,8 @@ class Entities:
 class Agent:
     def __init__(self) -> None:
         self.ready = False
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
         self.sessions: dict[str, dict] = {}  # in-memory; Redis/LangGraph checkpointer in production
         self.metrics: Counter = Counter()
         self.tool_agent = ToolAgent(self)
@@ -155,6 +158,19 @@ class Agent:
 
     # ------------------------------------------------------------------------------------ main loop
     async def handle_turn(self, req: ChatRequest) -> ChatResponse:
+        return self.handle_turn_sync(req)
+
+    def handle_turn_sync(self, req: ChatRequest) -> ChatResponse:
+        """One turn. Sync on purpose: the HTTP layer runs it in a worker thread, so a slow LLM call never blocks
+        other customers; a per-session lock keeps two turns of the same conversation from interleaving."""
+        with self._lock_for(req.session_id):
+            return self._turn(req)
+
+    def _lock_for(self, session_id: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(session_id, threading.Lock())
+
+    def _turn(self, req: ChatRequest) -> ChatResponse:
         sess = self.sessions.setdefault(req.session_id, {"history": []})
         # sensitive data is masked BEFORE anything else sees it (history, FNOL description, LLM)
         masked, n = SENSITIVE.subn("[REDACTED]", req.message)

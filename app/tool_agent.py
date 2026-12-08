@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -132,6 +133,7 @@ def _chat(messages: list[dict]) -> dict:
 class ToolAgent:
     def __init__(self, host: "Agent") -> None:
         self.host = host  # deterministic layer: FNOL machine, handoff, answer helpers
+        self._tl = threading.local()  # per-request scratch state: turns run concurrently in worker threads
 
     def run(self, text: str, ents: "Entities", cid: str | None, sess: dict) -> ChatResponse | None:
         if not cid:
@@ -139,8 +141,8 @@ class ToolAgent:
         history = [{"role": h["role"], "content": h["content"]} for h in sess.get("history", [])[-7:-1]
                    if h["role"] in ("user", "assistant")]
         # what the user said in the last few turns (lets "Texas" answer an earlier clarifying question)
-        self._session_text = " ".join(h["content"] for h in history if h["role"] == "user")[-600:]
-        self._used_2022 = False
+        self._tl.session_text = " ".join(h["content"] for h in history if h["role"] == "user")[-600:]
+        self._tl.used_2022 = False
         messages = [{"role": "system", "content": SYSTEM}, *history, {"role": "user", "content": text}]
         observations: list[str] = [text]
         used: list[str] = []
@@ -213,13 +215,13 @@ class ToolAgent:
             if st not in STATE_ENUM or pr not in PRODUCT_ENUM:
                 return {"error": "state and product are required (use get_policy or ask_user)"}
             # provenance guard: state/product must come from the user's words or their own policies, never a guess
-            if err := self._provenance(st, pr, text, ents, cid, sess_text=self._session_text):
+            if err := self._provenance(st, pr, text, ents, cid, sess_text=self._tl.session_text):
                 return {"error": err}
             filters: dict = {"state": st, "product": pr}
             # the 2026-only rule is enforced HERE, not trusted to the model
             if args.get("edition_year") == 2022 and ents.year_2022:
                 filters["edition_year"] = 2022
-                self._used_2022 = True
+                self._tl.used_2022 = True
             else:
                 filters["is_current"] = True
             query = str(args.get("query") or text)
@@ -290,7 +292,12 @@ class ToolAgent:
             self.host.metrics["agent_blocked_ungrounded"] += 1  # a coverage claim with no cited evidence
             sess["agent_steps"] = steps + [{"blocked": "coverage statement without a citation"}]
             return None
-        if getattr(self, "_used_2022", False):
+        if getattr(self._tl, "used_2022", False):
             answer = "Note: the 2022 edition is expired and superseded; shown for reference only.\n" + answer
+        # the model may phrase a verdict ("Yes, mold is covered"); code adds that the adjuster decides the claim
+        if route == "rag" and "adjuster" not in answer.lower() and re.search(r"^\W*(yes|no)\b|\b(you are|you're|you would be|it is|it's) (not )?covered\b",
+                                        answer, re.I):
+            answer += ("\n\nThis is what the policy form says; whether a specific loss is paid is decided by an "
+                       "adjuster when the claim is reviewed.")
         self.host.metrics["agent_answered"] += 1
         return ChatResponse(route=route, reply=answer, citations=citations if route == "rag" else [])
