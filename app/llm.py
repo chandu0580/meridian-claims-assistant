@@ -5,8 +5,8 @@ The rule-based router handles every case it recognises. Only when it would other
 answer and never produces a number: it returns JSON, the JSON is validated here, and the normal code
 paths (retrieve / SQL tools / FNOL) do the work.
 
-Provider chain (first that answers wins): primary = any OpenAI-compatible endpoint
-(OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL), secondary = Sarvam (SARVAM_API_KEY / SARVAM_MODEL).
+Provider chain (first that answers wins): Gnani (GNANI_API_KEY / GNANI_MODEL, default evon-v3.5) -> Sarvam
+(SARVAM_API_KEY / SARVAM_MODEL) -> any OpenAI-compatible endpoint (OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL).
 Only the user's message text is sent; no database rows or customer ids leave the service.
 """
 from __future__ import annotations
@@ -48,15 +48,21 @@ _load_dotenv()
 
 
 def providers() -> list[dict]:
+    """Provider chain, first configured wins: Gnani (primary) -> Sarvam (secondary) -> any OpenAI-compatible."""
     out = []
-    if os.getenv("OPENAI_API_KEY") and os.getenv("OPENAI_BASE_URL"):
-        out.append({"name": "openai_compatible", "url": os.environ["OPENAI_BASE_URL"].rstrip("/") + "/chat/completions",
-                    "headers": {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
-                    "model": os.getenv("OPENAI_MODEL", "gemini-3.7-flash")})
+    if os.getenv("GNANI_API_KEY"):
+        out.append({"name": "gnani", "url": os.getenv("GNANI_BASE_URL", "https://api.vachana.ai").rstrip("/")
+                    + "/v1/chat/completions",
+                    "headers": {"X-API-Key-ID": os.environ["GNANI_API_KEY"]},
+                    "model": os.getenv("GNANI_MODEL", "evon-v3.5")})
     if os.getenv("SARVAM_API_KEY"):
         out.append({"name": "sarvam", "url": "https://api.sarvam.ai/v1/chat/completions",
                     "headers": {"api-subscription-key": os.environ["SARVAM_API_KEY"]},
                     "model": os.getenv("SARVAM_MODEL", "sarvam-105b-conversations")})
+    if os.getenv("OPENAI_API_KEY") and os.getenv("OPENAI_BASE_URL"):
+        out.append({"name": "openai_compatible", "url": os.environ["OPENAI_BASE_URL"].rstrip("/") + "/chat/completions",
+                    "headers": {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+                    "model": os.getenv("OPENAI_MODEL", "gemini-3.7-flash")})
     return out
 
 

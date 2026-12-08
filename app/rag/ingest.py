@@ -153,10 +153,30 @@ def build_units() -> list[dict]:
     return units
 
 
+VECTORS_PATH = KIT / "index" / "vectors.npy"
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # 384-d, English, local ONNX via fastembed (no API key, no GPU)
+
+
+def embed_units(units: list[dict]) -> None:
+    """Dense vectors for hybrid search. Optional: without fastembed the index is BM25-only."""
+    try:
+        import numpy as np
+        from fastembed import TextEmbedding
+    except ImportError:
+        print("fastembed not installed: building a BM25-only index")
+        return
+    model = TextEmbedding(EMBED_MODEL)
+    vecs = np.array(list(model.embed([u["index_text"] for u in units])), dtype="float32")
+    vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)  # unit length: dot product = cosine
+    np.save(VECTORS_PATH, vecs)
+    print(f"embedded {len(units)} units with {EMBED_MODEL} -> {VECTORS_PATH.relative_to(KIT)}")
+
+
 def main() -> None:
     units = build_units()
     INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(json.dumps(units, indent=1))
+    embed_units(units)
     print(f"indexed {len(units)} units from {len({u['source'] for u in units})} PDFs -> {INDEX_PATH.relative_to(KIT)}")
 
 

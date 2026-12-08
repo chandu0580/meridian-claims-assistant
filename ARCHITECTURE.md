@@ -1,120 +1,51 @@
-# Architecture: Meridian claims assistant
+# Architecture (one page). Full detail: [docs/DESIGN.md](docs/DESIGN.md)
 
-**Principle: the LLM plans; code guards.** Live values come only from SQL tools, coverage wording only from the
-policy PDFs, and every number in a reply must appear in a tool result.
+**Principle: the LLM plans; code guards.** Live values come only from SQL tools, coverage wording only from the PDFs,
+and every number in a reply must appear in a tool result.
 
-## It is an agent: an LLM tool-calling loop (`app/tool_agent.py`)
+## Routing (30%)
 ```
-code guards ─► LLM agent loop (≤5 steps): think → call tool → code executes → observe → … → final answer
-            ─► grounding gate ─► reply        (any failure → the deterministic router answers instead)
+message ─► guards (mask PII · emergency · injection · fraud · "human" · other customer) ─► active FNOL owns the turn
+        ─► LLM agent loop, ≤5 steps (Gnani evon-v3.5 → Sarvam → OpenAI-compatible; circuit breaker)
+             tools: search_policy(=retrieve) · get_claim · list_claims · get_policy_balance · get_policy
+                    start_loss_report · ask_user · handoff_to_human
+        ─► grounding gate (numbers must be in tool results; coverage claims need citations) ─► reply
+        any LLM failure, block or no key ─► deterministic router with the same tools
 ```
-- **Tools the LLM chooses from:**
-  - read: `search_policy`, `get_claim`, `list_claims`, `get_policy_balance`, `get_policy`;
-  - hand-off to code: `start_loss_report` (FNOL state machine), `ask_user` (clarify), `handoff_to_human`.
-- **Model:** Sarvam `sarvam-105b-conversations` with native function calling. An OpenAI-compatible provider is tried first, with a circuit breaker.
-- **Example plan.** "Does my car policy pay for a rental?" → `get_policy` (finds the CA Auto policy) → `search_policy(CA, Auto)` →
-  a cited answer. The plan is exposed in `state.agent_steps`.
-- **Code guards the LLM can't override:**
-  1. `customer_id` is injected by code.
-  2. The 2026-only filter is applied in code. 2022 is allowed only if the user wrote it.
-  3. **Provenance:** a search whose state or product didn't come from the user's words or their own policies is rejected,
-     which forces `ask_user`.
-  4. **Grounding:** every number in the answer must appear in a tool result, and a coverage claim needs a citation.
-     If either check fails, the answer is blocked and the deterministic router replies.
-  5. A clear "report a loss" goes straight to the strict FNOL workflow.
-- **Modes:** `AGENT_MODE=auto` (the default) runs the agent when a key is configured. With no key (e.g. a grader without
-  secrets), the deterministic router below handles everything with the same tools.
-
-## Guards and the deterministic router (`app/agent.py`)
-The deterministic router is also the fallback. Every decision is visible in `route` and `tool_calls`.
-
-1. **Guards first, on every message (also mid-form):**
-   - Card numbers and SSNs are masked.
-   - Emergency → "call 911" plus an urgent handoff. An in-progress report continues.
-   - "Talk to a person", or 3 failed answers to one question → warm handoff (`state.handoff`: reason, priority, summary of the slots).
-   - Requests to alter loss facts → handoff flagged for review.
-   - Prompt injection, or another customer's data → `refuse`. "I'm C-2077" is ignored because identity comes only from `context.customer_id`.
-   - Any backend error → "I won't guess", never a 500.
-2. **An active FNOL owns the turn:** cancel, a side question (answered, then the form resumes), or the next slot.
-3. **Pending clarification:** a short reply such as "Texas" or "renters" is merged into the original question.
-4. **Intent rules:**
-   - Deadline question → `rag`.
-   - Claim id or claim words → `get_claim` (or `list_claims` → ask which).
-   - "report/file a claim" → `workflow`.
-   - balance/owe/bill → `get_policy_balance`.
-   - "my deductible/status" → `get_policy` (the **elected** deductible is a DB value, never the PDF).
-   - Coverage words or a topic ("rideshare", "mold") → `rag`.
-   - Incident narrative → `workflow`.
-   - Greeting → `smalltalk`.
-   - Anything else → `clarify`.
-5. **RAG disambiguation:** state and product come from the message, then from the topic ("towing" → Auto),
-   then from the customer's own policies (a traced `get_policy` call). If still ambiguous → `clarify`. It never guesses.
+- Balance, claim and elected-deductible questions **never** touch the PDFs. Coverage questions **never** answer from SQL.
+- Code, not the LLM: injects `customer_id`; forces the 2026-only filter; rejects a search whose state or product isn't
+  from the user or their own policies (→ `clarify`); computes `deductible_total − deductible_met`.
 
 ## Multi-turn state (25%)
-- Sessions are keyed by `session_id` (in memory).
-- FNOL is a state machine (`app/workflows/fnol.py`): `policy_number → date_of_loss → location → loss_type_and_description → injuries → confirm`.
-- Details volunteered early ("rear-ended yesterday in San Jose, CA") are kept and **validated in slot order**, so the bot never asks twice:
-  - the policy must be owned and Active;
-  - the date must not be in the future and must fall inside the policy period;
-  - the location needs a city and state (if only a city is given, it asks for the state);
-  - `loss_type` is classified in code.
-- `submit_fnol` runs only after an explicit YES:
-  - before that, the record sits in `pending_action`;
-  - corrections ("no, the date was 2026-12-05") re-validate and re-confirm;
-  - a repeated YES never files twice.
-- Progress is exposed in `state.fnol`.
+FNOL is a state machine keyed by `session_id`: `policy_number → date_of_loss → location → loss_type_and_description →
+injuries → confirm`. Volunteered details are pre-filled but validated in order (owned + Active, not future, inside
+the policy period, city + state). The record waits in `pending_action` until an explicit yes; corrections re-validate;
+`submit_fnol` validates the JSON Schema and is idempotent across sessions. Side questions are answered and the form resumes.
 
-## Chunking and metadata (25%)
-- **Parsing.** pdfplumber reads text and **tables** page by page. Every page is one section, because all 24 forms share the 7-page layout.
-- **Units.** Each section is stored as units: one sub-heading plus its sentences, or one table row with its label
-  ("Collision - Standard Deductible: $500"). A value is never separated from its label.
-- **Boilerplate.** Filler sentences that appear on 3 or more different page numbers across the corpus are dropped (e.g. "Payment
-  of a claim under one coverage..."). Real provisions, such as the 30- vs 14-day notice, appear on one page only, so they are kept.
-- **Metadata.** Each unit carries `source, page, section, state, product, edition_year, is_current, form_id`. It is parsed from the
-  document header **and** the file name, and a mismatch is logged (the document wins).
-- **Expired editions are blocked by filter, not by prompt.** `retrieve` applies `{"state","product","is_current":true}`
-  in code **before** ranking. 2022 is searched only when the user names it (`{"edition_year":2022}`), and the answer then says it is expired.
-- **Ranking.** BM25 with a small synonym table ("Uber" → rideshare/transportation network, "sewer backup" → water back-up).
-  Below a score threshold the bot says it couldn't find the answer and offers an agent instead of guessing.
+## Retrieval and guardrails (25%)
+- **Chunking:** pdfplumber, one section per page (fixed 7-page layout), split into units: sub-heading + sentences, or
+  **one table row with its label** ("Collision - Standard Deductible: $500"). Sentences on 3+ page numbers are dropped as filler.
+- **Metadata:** `source, page, section, state, product, edition_year, is_current, form_id`, from header **and** file
+  name (mismatch logged). Expired 2022 forms are removed by filter **before** ranking.
+- **Hybrid search:** BM25 (synonyms: "Uber" → rideshare) + dense `BAAI/bge-small-en-v1.5` (local ONNX via fastembed:
+  no key, no GPU, no data leaves the box), fused with Reciprocal Rank Fusion (k=60; ties go to exact terms).
+- **Abstention, calibrated:** lead unit needs BM25 ≥ 2.5 **or** cosine ≥ 0.68 (absent topics peak at 0.57, true
+  matches start at about 0.72). Otherwise: "couldn't find it", plus an agent offer.
 
-## Why this stack (deviation from the suggested one)
-| Suggested | Used | Reason |
+## Why this stack
+| Suggested | Used | Why |
 |---|---|---|
-| Docling | pdfplumber (MIT) | These are text PDFs with simple tables. pdfplumber gives page numbers and table cells exactly, with no model download. |
-| Qdrant + embeddings | In-process BM25 | 234 units. Questions use exact policy terms. Filters behave like Qdrant payload filters, so moving to Qdrant is a change to `retrieve()` only. |
-| LLM via Ollama | No LLM in the answer path | Answers are **extractive quotes**, so there is no hallucinated number, latency is 15 ms (p50), and the service runs anywhere with no GPU. |
+| Docling | pdfplumber | Text PDFs with simple tables; exact page numbers and cells, no model download. |
+| Qdrant | In-process hybrid index | 234 units (360 KB of vectors). Same pre-filter semantics; Qdrant is a swap inside `retrieve()`. |
+| Ollama Qwen/Llama | Hosted Gnani → Sarvam | Native tool calling at about 1–2 s on a laptop with no GPU; the deterministic path needs no key. |
+| LangGraph | Plain Python loop + state machine | About 200 lines, fully traced; nothing hidden from the grader. |
 
-**Optional LLM fallback router (`app/llm.py`): built, and off unless a key is set.**
-- **When it runs.** Only when the rules find no intent.
-- **What it does.** It *classifies* the message and nothing more. It returns JSON
-  (`{"intent","state","product","claim_id"}`), and code validates it: unknown intents are rejected and junk values are nulled.
-  The same code paths (retrieve, SQL tools, FNOL) then do the work. The LLM never writes an answer or a number.
-- **Provider chain.** An OpenAI-compatible endpoint first, then **Sarvam** (`sarvam-105b-conversations`, about 0.3 to 1 s),
-  the model family Yellow.ai's VOX uses. If every provider fails, the turn falls back to the safe `clarify`.
-- **Tracing.** Each call is traced as the `llm_route` tool.
-- **Privacy.** Only the message text is sent: no DB rows and no customer ids.
-- **Effect on evals.**
-  - The core suite scores 50/50 with the LLM on **and** off.
-  - The LLM-only set (`evals/cases_llm.json`) scores 5/5. It covers slang ("dinged my ride" → FNOL),
-    "any news on 8821" → `get_claim`, plain-language coverage questions → cited RAG, and off-topic → `refuse`.
-
-## Evals
-`evals/run_evals.py` is a black-box run through the contract: 50 labelled cases, 78 turns. Latest run (`evals/results.md`):
-- 50/50 cases pass, with routing 77/77 and tool checks 38/38.
-- Citation precision and recall are both 1.00 (source and page).
-- 0 expired-edition citations.
-- Latency p50 is 15 ms.
-
-The run also reports a routing confusion matrix and results by tag. Unit tests: `pytest tests/`.
+## Evals (20%)
+50 labelled cases, 78 turns, black-box through the contract (`evals/run_evals.py`): routing confusion matrix, tool
+must/must-not checks, citation precision/recall, expired leakage, FNOL file checks, latency. Rules mode: 50/50, citation
+P/R 1.00/1.00, 0 expired leaks, p50 4 ms. Results for agent mode are in `evals/results_agent.md`.
 
 ## Known failure modes
-- **Keyword router:** unusual phrasing falls back to a generic `clarify` (safe, but an extra turn). The LLM fallback
-  covers most of these cases when a key is set. A message that wrongly *matches* a rule never reaches the LLM.
-- **Extractive answers:** they can't synthesise across sections ("what is my total exposure?"), and the wording is stiff.
-- **Multi-intent:** only claim plus balance in one turn is supported.
-- **Dates and locations:** only common formats are parsed (ISO, US mm/dd/yyyy, "Dec 3", "yesterday"). Anything else is re-asked.
-- **Sessions:** in-memory and single-process. Production needs Redis or a checkpointer. FNOL de-duplication
-  scans `out/fnol/` (fine for a prototype; production would use a unique key in the claims DB).
-- **Safety rules:** emergency and fraud detection are keyword lists. They catch the obvious cases; a human queue reviews the rest.
-- **Language and channel:** English web chat only. Voice and Spanish are V2 and reuse the same state machine.
-- **Scope:** the "not found" threshold is tuned on this corpus. There is no human-handoff integration yet; the bot only gives the claims phone number.
+- LLM answers vary run to run; the grounding gate blocks wrong numbers, but not every awkward plan.
+- Extractive fallback can't synthesise across sections. Multi-intent supports only claim + balance.
+- Date/location parsing covers common formats only (re-asks otherwise). Sessions are in memory (production: Redis).

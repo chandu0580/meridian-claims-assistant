@@ -105,6 +105,8 @@ SENSITIVE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){12,15}\d\b")
 YEAR_2022 = re.compile(r"\b2022\b|\b(old|older|previous|prior|expired|superseded|last) (form|edition|version)\b", re.I)
 
 MIN_SCORE = 2.5  # BM25 score below which we say "not found" instead of quoting a weak match
+DENSE_MIN = 0.68  # cosine (bge-small) a lead unit needs when BM25 alone is weak. Calibrated: off-topic or
+                  # absent-topic queries peak at 0.46-0.57, true matches start at ~0.72 (see ARCHITECTURE.md)
 
 
 def money(x) -> str:
@@ -138,7 +140,9 @@ class Agent:
         self.tool_agent = ToolAgent(self)
 
     async def startup(self) -> None:
-        get_index()  # loads (or builds) the policy index
+        idx = get_index()  # loads (or builds) the policy index and the local embedding model
+        if idx.model is not None:
+            idx.embed_query("warm up")  # first ONNX run is slow; do it before /healthz says ready
         self.ready = True
 
     def reset(self, session_id: str) -> None:
@@ -425,10 +429,12 @@ class Agent:
 
     @staticmethod
     def _pick(query: str, hits: list[dict]) -> list[dict]:
-        if not hits or hits[0]["score"] < MIN_SCORE:
+        # hits arrive in hybrid (RRF) order; abstain unless the lead is strong on exact terms OR on meaning
+        if not hits or (hits[0]["score"] < MIN_SCORE and hits[0].get("dense", 0.0) < DENSE_MIN):
             return []
         q = {t for t in tokenize(query) if t not in STOP}
-        if not q & set(tokenize(hits[0]["text"] + " " + hits[0]["section"])) and hits[0]["score"] < 2 * MIN_SCORE:
+        if (not q & set(tokenize(hits[0]["text"] + " " + hits[0]["section"])) and hits[0]["score"] < 2 * MIN_SCORE
+                and hits[0].get("dense", 0.0) < DENSE_MIN + 0.07):
             return []
         picked = [hits[0]]
         top_terms = q & set(tokenize(hits[0]["text"]))

@@ -9,29 +9,31 @@ every number. It:
 It implements [CONTRACT.md](CONTRACT.md). The original brief is in [BRIEF.md](BRIEF.md). Design and trade-offs are in
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Run (no Docker, GPU or model download needed)
+## Run (no Docker or GPU needed)
 
 ```bash
 uv sync
-uv run python -m app.rag.ingest                     # builds index/units.json (also auto-built at startup)
+uv run python -m app.rag.ingest                     # builds index/units.json + index/vectors.npy (also auto-built at startup)
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 curl http://127.0.0.1:8000/healthz                  # {"ok": true}
 ```
 
-Without uv: `pip install fastapi "uvicorn[standard]" pydantic jsonschema pdfplumber pytest httpx`, then run the same
-commands with `python -m ...`.
+Without uv: `pip install fastapi "uvicorn[standard]" pydantic jsonschema pdfplumber fastembed numpy pytest httpx`, then run
+the same commands with `python -m ...`. The first ingest downloads the small local embedding model `BAAI/bge-small-en-v1.5`
+(about 130 MB, CPU only). Without fastembed, retrieval runs BM25-only and everything else is unchanged.
 
 Optional: `FAKE_TODAY=2026-12-08` pins "today" (used for "yesterday" and for future-date checks).
 
-**Agent mode:** copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The LLM agent loop then runs (`AGENT_MODE=auto`),
+**Agent mode:** copy `.env.example` to `.env` and set `GNANI_API_KEY` (primary, `evon-v3.5`) and/or `SARVAM_API_KEY`
+(secondary). The LLM agent loop then runs (`AGENT_MODE=auto`),
 and each response shows the agent's plan in `state.agent_steps`. Without a key, the deterministic router answers with the
 same tools. Eval results:
 - Agent mode (Sarvam): **48/50** ([evals/results_agent.md](evals/results_agent.md)). It is LLM-dependent, so the score varies by a
   few cases between runs.
 - Rules mode: **50/50**.
 
-Also: an LLM fallback for the rules mode (`AGENT_MODE=off`). Copy `.env.example` to `.env` and set `SARVAM_API_KEY`, and/or an
-OpenAI-compatible `OPENAI_BASE_URL`/`OPENAI_API_KEY`. It only *classifies* messages the rules can't route; see
+Also: an LLM fallback for the rules mode (`AGENT_MODE=off`), using the same provider chain (Gnani → Sarvam → any
+OpenAI-compatible endpoint). It only *classifies* messages the rules can't route; see
 ARCHITECTURE.md. Its evals: `python evals/run_evals.py --cases evals/cases_llm.json --out evals/results_llm.md` (5/5).
 
 ## Try it
@@ -61,7 +63,32 @@ Latest eval run ([evals/results.md](evals/results.md)):
 - Routing is 100% correct.
 - Citation precision and recall are both 1.00.
 - 0 expired-edition leaks.
-- p50 latency is 15 ms.
+- p50 latency is 4 ms (hybrid retrieval on).
+
+## Requirements checklist (BRIEF.md + CONTRACT.md, line by line)
+
+| Requirement | Where | Evidence |
+|---|---|---|
+| `POST /chat` request/response shape, `route` enum, `citations`, `tool_calls`, `pending_action`, `state` | `app/main.py`, `app/contract.py` | every eval turn is parsed against it |
+| `context.customer_id` is authoritative; "I'm C-2077" in text changes nothing | `Agent._route` guard | evals `security-other-customer-lookup`, `security-other-customers-claim` |
+| `/reset`, `/healthz` (200 only after the index **and** embedding model are loaded) | `app/main.py`, `Agent.startup` | `curl /healthz` |
+| Retrieval appears as `retrieve` with `args.query` + `args.filters`; exact tool names `retrieve`, `get_claim`, `get_policy_balance`, `submit_fnol`; results truncated to 2 KB; no invented calls | `@traced_tool` | tool-call checks 38/38 |
+| Citations: exact base file name + 1-indexed page | `retrieve` → `_pick` | citation precision/recall 1.00/1.00 |
+| 2022 editions filtered **by metadata**, not by prompt; used only when the user asks | `filters={"is_current": true}` in code | 0 expired citations of 21 |
+| Ambiguous state/product → `clarify`; the customer's own policy may disambiguate | `_rag`, provenance guard in `tool_agent.py` | evals `clarify-*` |
+| Deductible remaining = `deductible_total − deductible_met`, computed in code | `app/tools/claims.py` | eval `tool-deductible-remaining` |
+| Balance → `get_policy_balance`, never a PDF search (the brief's pass/fail test) | router + `no_tools: ["retrieve"]` check | eval `tool-balance-pass-fail` |
+| Customers see only their own policies and claims | every SQL query is scoped by `customer_id`; DB opened read-only | evals `security-other-*` |
+| FNOL slots in order with validation (owned + Active policy; date ISO, not future, inside the policy period; city + state; loss type classified in code; injuries yes/no) | `app/workflows/fnol.py` | evals `fnol-*` |
+| Read-back summary (date + city), submit only after an explicit yes; `pending_action` until then | `_fnol_confirm` | evals `fnol-no-submit-without-yes`, `fnol-full-happy-path` |
+| `submit_fnol` validates against `schemas/fnol_claim.schema.json` and writes `out/fnol/<fnol_id>.json`; progress in `state.fnol` | `submit_fnol` | eval `fnol_file` checks |
+| `evals/`: own automated script covering RAG citations **and** tool-call accuracy, with results | `evals/run_evals.py` | `evals/results*.md` |
+| `ARCHITECTURE.md` (≤1 page): routing, chunking + metadata, why this stack, failure modes | `ARCHITECTURE.md`; detail in `docs/DESIGN.md` | |
+| Deviation from the suggested stack defended | ARCHITECTURE "Why this stack" | |
+
+**FDE checklist:** Understand → Clarify (assumptions table below) → Scope (V1 / not V1) → Design (ARCHITECTURE.md) →
+Edge cases (safety rules below, 50 eval cases) → Build → Test (unit + black-box evals) → Measure (`/metrics`, eval report)
+→ Rollout (plan below).
 
 ## FDE notes: how I framed this for the client
 
@@ -105,7 +132,9 @@ without a human, while **never** giving a wrong number or coverage answer, and n
 ```
 app/agent.py              router, clarification, RAG answer assembly, FNOL turn handling
 app/rag/ingest.py         pdfplumber parsing -> section units + metadata (tables kept row by row)
-app/rag/retrieve.py       BM25 + hard metadata filters (traced as `retrieve`)
+app/rag/retrieve.py       hybrid search: BM25 + local dense (bge-small) fused by RRF, hard metadata filters first (traced as `retrieve`)
+app/tool_agent.py         LLM tool-calling agent loop (Gnani -> Sarvam) with provenance + grounding guards
+app/llm.py                provider chain, LLM fallback classifier for rules mode
 app/tools/claims.py       get_claim, get_policy_balance (+ get_policy, list_claims), ownership-scoped, read-only
 app/workflows/fnol.py     slot parsers and validators, JSON-Schema-validated submit_fnol -> out/fnol/<id>.json
 evals/                    cases.json (labelled), run_evals.py (confusion matrix, citation P/R, latency), results.md

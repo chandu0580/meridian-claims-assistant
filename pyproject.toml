@@ -8,6 +8,8 @@ dependencies = [
   "pydantic>=2.7",
   "jsonschema>=4.22",
   "pdfplumber>=0.11",   # PDF text + tables with page numbers (MIT). Replaces Docling: see ARCHITECTURE.md
+  "fastembed>=0.4",     # local ONNX embeddings (Apache-2.0): BAAI/bge-small-en-v1.5 for hybrid search, no key/GPU
+  "numpy>=1.26",
 ]
 
 [dependency-groups]
