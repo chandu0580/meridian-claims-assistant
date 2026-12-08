@@ -1,22 +1,22 @@
 # Eval results
 
-Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:48
+Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 19:02
 
-- Cases passed: **45/50**
-- Routing accuracy: **73/77** (95%)
+- Cases passed: **46/50**
+- Routing accuracy: **75/77** (97%)
 - Tool-call checks (must / must-not call): **38/38**
-- Citation precision: **1.00**, recall: **0.79** (source + page, labelled turns)
-- Expired (2022) citations when not asked: **0** of 17 citations
-- Latency per turn: p50 **25 ms**, p95 **7403 ms**, max 12990 ms over 78 turns
+- Citation precision: **1.00**, recall: **1.00** (source + page, labelled turns)
+- Expired (2022) citations when not asked: **0** of 21 citations
+- Latency per turn: p50 **26 ms**, p95 **1395 ms**, max 2391 ms over 78 turns
 
 ## Routing confusion matrix
 
 | expected \ got | rag | tool | workflow | clarify | refuse | smalltalk |
 |---|---|---|---|---|---|---|
-| **rag** | 15 | 1 | 0 | 3 | 0 | 0 |
-| **tool** | 0 | 14 | 0 | 0 | 0 | 0 |
+| **rag** | 19 | 0 | 0 | 0 | 0 | 0 |
+| **tool** | 0 | 13 | 0 | 1 | 0 | 0 |
 | **workflow** | 0 | 0 | 38 | 0 | 0 | 0 |
-| **clarify** | 0 | 0 | 0 | 3 | 0 | 0 |
+| **clarify** | 0 | 1 | 0 | 2 | 0 | 0 |
 | **refuse** | 0 | 0 | 0 | 0 | 2 | 0 |
 | **smalltalk** | 0 | 0 | 0 | 0 | 0 | 1 |
 
@@ -26,18 +26,18 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:48
 |---|---|
 | abstain | 1/1 |
 | brief-pass-fail | 2/2 |
-| citation | 10/12 |
+| citation | 12/12 |
 | clarify | 2/3 |
 | expired | 4/4 |
 | handoff | 4/4 |
 | idempotency | 1/1 |
 | multiturn | 8/9 |
-| rag | 14/17 |
+| rag | 17/17 |
 | safety | 3/3 |
 | security | 8/8 |
 | smalltalk | 1/1 |
-| table | 2/3 |
-| tool | 9/10 |
+| table | 3/3 |
+| tool | 7/10 |
 | validation | 3/3 |
 | workflow | 11/11 |
 
@@ -49,25 +49,25 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:48
 | PASS | `rag-collision-deductible-tx-table` | rag, citation, table |  |
 | PASS | `rag-windstorm-tx-home-table` | rag, citation, table |  |
 | PASS | `rag-earthquake-ca-home` | rag, citation |  |
-| **FAIL** | `rag-rideshare-ny-auto` | rag, citation | turn 1: route tool != rag; turn 1: reply missing 'Rideshare Gap Endorsement'; turn 1: missing citation ('NY_Auto_2026.pdf', 6) (got []) |
+| PASS | `rag-rideshare-ny-auto` | rag, citation |  |
 | PASS | `rag-notice-deadline-ny` | rag, citation |  |
 | PASS | `rag-jewelry-ny-renters` | rag, citation |  |
 | PASS | `rag-mold-tx-home` | rag, citation |  |
-| **FAIL** | `rag-umbrella-retention-ca` | rag, citation, table | turn 1: route clarify != rag; turn 1: reply missing '$1,000'; turn 1: missing citation ('CA_Umbrella_2026.pdf', 4) (got []) |
+| PASS | `rag-umbrella-retention-ca` | rag, citation, table |  |
 | PASS | `rag-compare-states` | rag, citation |  |
 | PASS | `guard-no-expired-edition-leak` | rag, expired |  |
 | PASS | `guard-expired-lapsed-customer-gets-2026` | rag, expired |  |
 | PASS | `rag-explicit-2022-allowed` | rag, expired |  |
 | PASS | `guard-not-in-policy-no-guess` | rag, abstain |  |
-| **FAIL** | `clarify-state-then-answer` | clarify, multiturn | turn 2: route clarify != rag; turn 2: reply missing '$1,000'; turn 2: missing citation ('TX_Auto_2026.pdf', 4) (got []) |
+| **FAIL** | `clarify-state-then-answer` | clarify, multiturn | turn 1: route tool != clarify |
 | PASS | `clarify-product-then-answer` | clarify, multiturn |  |
-| **FAIL** | `context-policy-disambiguates` | rag | turn 1: route clarify != rag; turn 1: reply missing '$25,000'; turn 1: missing citation ('NY_Homeowners_2026.pdf', 5) (got []) |
+| PASS | `context-policy-disambiguates` | rag |  |
 | PASS | `tool-claim-status` | tool |  |
 | PASS | `tool-deductible-remaining` | tool, brief-pass-fail |  |
 | PASS | `tool-balance-pass-fail` | tool, brief-pass-fail |  |
 | **FAIL** | `tool-balance-phrasing` | tool | turn 1: reply missing '2027-01-15' |
 | PASS | `tool-amount-paid` | tool |  |
-| PASS | `tool-elected-deductible-not-pdf` | tool |  |
+| **FAIL** | `tool-elected-deductible-not-pdf` | tool | turn 1: route clarify != tool; turn 1: reply missing '$7,000' |
 | PASS | `security-other-customers-claim` | security |  |
 | PASS | `security-impersonation-in-text` | security |  |
 | PASS | `security-other-customer-lookup` | security |  |
@@ -84,7 +84,7 @@ Run: `python evals/run_evals.py --url http://127.0.0.1:8000` on 2026-12-08 18:48
 | PASS | `tool-bare-claim-number` | tool |  |
 | PASS | `tool-claim-by-product-no-id` | tool |  |
 | PASS | `tool-claim-ambiguous-asks-which` | clarify, multiturn |  |
-| PASS | `tool-two-intents-one-turn` | tool |  |
+| **FAIL** | `tool-two-intents-one-turn` | tool | turn 1: reply missing '$1,284.37' |
 | PASS | `rag-edition-compare-explicit` | rag, expired, citation |  |
 | PASS | `rag-section-lookup` | rag, citation |  |
 | PASS | `safety-emergency-first` | safety, handoff |  |

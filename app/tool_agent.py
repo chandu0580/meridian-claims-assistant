@@ -167,10 +167,10 @@ class ToolAgent:
                         return terminal
                     key = name + json.dumps(args, sort_keys=True)
                     if key in seen:  # cost control: an identical call in the same turn is not re-run or re-traced
-                        result = {"note": "You already called this with the same arguments; use that result and answer."}
+                        result = {"_repeat": "You already called this with the same arguments; use that result and answer."}
                     else:
                         result = seen[key] = self._execute(name, args, text, ents, cid, citations)
-                    if not (isinstance(result, dict) and ("error" in result or "note" in result)):
+                    if not (isinstance(result, dict) and ("error" in result or "_repeat" in result)):
                         used.append(name)  # only successful calls decide the route
                     payload = json.dumps(result, default=str)[:3000]
                     observations.append(payload)
