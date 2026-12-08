@@ -18,6 +18,10 @@ import re
 import time
 import urllib.error
 import urllib.request
+
+import re as _re
+
+POLICY_NO_RE = _re.compile(r"P-[A-Z]{2}-[A-Z]{2}-\d{5}", _re.I)  # same format as app.agent
 from typing import TYPE_CHECKING
 
 from app import llm
@@ -39,6 +43,8 @@ Rules:
    policy status) comes ONLY from get_claim / list_claims / get_policy_balance / get_policy. Never use search_policy for these.
 3. Never calculate or invent a number. Copy numbers exactly from tool results (get_claim already returns deductible_remaining).
 4. search_policy needs state and product. If the user did not say them, call get_policy to see the customer's own policies.
+   Infer the product from the topic (collision, towing, rental car, rideshare = Auto; stolen belongings at home = Renters
+   or Homeowners, whichever the customer holds). If only the state is missing, ask_user for the state only.
    If it is still ambiguous, call ask_user with one short question. Do not guess.
    If the user names a state and product, search that form even if the customer does not hold that policy.
    If a tool returns an error, follow its instruction (usually: call ask_user).
@@ -47,7 +53,10 @@ Rules:
 7. If the user wants a human, call handoff_to_human.
 8. A result with found=false means it does not exist on THIS customer's account: say you couldn't find it.
 9. Off-topic requests: politely say you can help with coverage questions, claims, balance and loss reports.
-Final answers: short and plain; for coverage, quote the policy sentence and name the file and page."""
+10. Never decide coverage or a claim ("yes, you are covered"). Say what the form says, and that an adjuster decides
+    the claim. Never treat a deductible as a limit or a limit as a deductible; use each number exactly as labelled.
+11. Do not call the same tool twice with the same arguments, and call only the tools the question needs.
+Final answers: short, warm and plain, in your own words; for coverage, quote the policy sentence and name the file and page."""
 
 TOOLS = [
     {"type": "function", "function": {
@@ -137,6 +146,7 @@ class ToolAgent:
         used: list[str] = []
         citations: list[Citation] = []
         steps: list[dict] = []
+        seen: dict[str, object] = {}
         try:
             for _ in range(MAX_STEPS):
                 msg = _chat(messages)
@@ -155,8 +165,12 @@ class ToolAgent:
                     if terminal is not None:
                         sess["agent_steps"] = steps
                         return terminal
-                    result = self._execute(name, args, text, ents, cid, citations)
-                    if not (isinstance(result, dict) and "error" in result):
+                    key = name + json.dumps(args, sort_keys=True)
+                    if key in seen:  # cost control: an identical call in the same turn is not re-run or re-traced
+                        result = {"note": "You already called this with the same arguments; use that result and answer."}
+                    else:
+                        result = seen[key] = self._execute(name, args, text, ents, cid, citations)
+                    if not (isinstance(result, dict) and ("error" in result or "note" in result)):
                         used.append(name)  # only successful calls decide the route
                     payload = json.dumps(result, default=str)[:3000]
                     observations.append(payload)
@@ -187,10 +201,13 @@ class ToolAgent:
             return get_claim(str(args.get("claim_id", "")), cid)
         if name == "list_claims":
             return list_claims(cid)
+        # a policy_number the LLM made up ("current", "auto") is dropped: it would wrongly read as "not found"
+        pn = args.get("policy_number")
+        pn = pn if isinstance(pn, str) and POLICY_NO_RE.fullmatch(pn.strip()) else None
         if name == "get_policy_balance":
-            return get_policy_balance(cid, args.get("policy_number") or None)
+            return get_policy_balance(cid, pn)
         if name == "get_policy":
-            return get_policy(cid, args.get("policy_number") or None)
+            return get_policy(cid, pn)
         if name == "search_policy":
             st, pr = args.get("state"), args.get("product")
             if st not in STATE_ENUM or pr not in PRODUCT_ENUM:

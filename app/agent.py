@@ -53,6 +53,11 @@ TOPIC_PRODUCT = [
      r"windshield|full glass|comprehensive|racing", "Auto"),
     (r"\bmou?ld\b|fungi|sewer|sump|water back|earthquake|earth movement|living expense|windstorm|\bhail\b|dwelling", "Homeowners"),
     (r"jewel|\bwatches\b|\bfurs\b|loss of use|personal property|roomers|boarders", "Renters"),
+    # belongings stolen from home: a property form; the customer's own policies decide Renters vs Homeowners
+    (r"\blaptop|\bbelongings|\bmy stuff\b|\b(engagement |wedding )?ring\b|\bburglar|\bbreak[- ]?in\b|\bbreaks? in\b|\bbroke in\b",
+     "Renters"),
+    (r"\blaptop|\bbelongings|\bmy stuff\b|\b(engagement |wedding )?ring\b|\bburglar|\bbreak[- ]?in\b|\bbreaks? in\b|\bbroke in\b",
+     "Homeowners"),
     (r"retained limit|self[- ]insured|retention|underlying|business pursuits", "Umbrella"),
 ]
 
@@ -273,7 +278,21 @@ class Agent:
             if not ents.claim_id and not DEADLINE_Q.search(text) and (INCIDENT.search(text) or (
                     FNOL_START.search(text) and not ("?" in text and COVERAGE_Q.search(text)))):
                 return self._fnol_start(text, ents, cid, sess)
+            # a short reply ("texas", "renters") to the agent's own clarifying question is merged with the question
+            # it answers, so the agent (and its provenance guard) sees one complete request
+            last = sess.get("last_agent_clarify")
+            sess.pop("last_agent_clarify", None)
+            if last and len(text.split()) <= 4 and (ents.states or ents.products):
+                text = f"{last} ({text.strip()})"
+                ents = Entities(text)
             if (resp := self.tool_agent.run(text, ents, cid, sess)) is not None:
+                if resp.route == "clarify":
+                    # second opinion: if the deterministic tools can already give a CITED answer, don't make the
+                    # customer answer a question the data resolves (e.g. they hold only one property policy)
+                    det = self._dispatch(text, ents, cid, {"history": []})
+                    if det.route == "rag" and det.citations:
+                        return det
+                    sess["last_agent_clarify"] = text
                 return resp
         return self._dispatch(text, ents, cid, sess)
 
@@ -373,7 +392,8 @@ class Agent:
             cands = [p for p in live if (not products or p["product"] in products) and (not states or p["state"] in states)]
             pairs = sorted({(p["state"], p["product"]) for p in cands})
             if len(pairs) == 1:
-                states, products = states or [pairs[0][0]], products or [pairs[0][1]]
+                # topic words can point to several products ("laptop" -> Renters/Homeowners): keep the one they hold
+                states, products = states or [pairs[0][0]], (ents.products or [pairs[0][1]])
                 inactive = [p for p in cands if p["status"] != "Active"]
                 if inactive:
                     note = (f"Note: your policy {inactive[0]['policy_number']} is {inactive[0]['status']}. "
@@ -543,6 +563,12 @@ class Agent:
         desc = re.sub(r"\b(policy|policy number|on)\s*$", "", desc, flags=re.I).strip(" .,")
         if F.classify_loss(desc) != "other" and len(desc) >= 20:
             prefill["description"] = desc
+        # injuries only from an explicit statement ("no one was hurt"); a bare "hurt" elsewhere is not enough
+        if re.search(r"\b(no ?one|nobody|none of us)\s+(was|got|were)\s+(hurt|injured)|\bno injur\w*|"
+                     r"\b(wasn'?t|weren'?t|not)\s+(hurt|injured)", text, re.I):
+            prefill["injuries"] = False
+        elif re.search(r"\b(was|were|got|is|are)\s+(hurt|injured)\b|\bambulance\b|\bhospital\b", text, re.I):
+            prefill["injuries"] = True
         active = [p for p in get_policy(cid)["policies"] if p["status"] == "Active"]
         if not active:
             return ChatResponse(route="workflow", reply="I'm sorry to hear that. I don't see an active policy on your "
@@ -585,7 +611,10 @@ class Agent:
         reply = err or self._fnol_advance(fn, cid)
         # stuck on the same slot 3 times in a row -> a human finishes it (with everything collected so far)
         fails = fn.setdefault("fails", {})
-        fails[cur] = fails.get(cur, 0) + 1 if fn["current_slot"] == cur else 0
+        if fn.pop("_no_fail", False):  # "no, the other one" or useful details are progress, not a failed answer
+            fails[cur] = fails.get(cur, 0)
+        else:
+            fails[cur] = fails.get(cur, 0) + 1 if fn["current_slot"] == cur else 0
         if fails[cur] >= 3:
             return self._handoff(sess, cid, f"could not capture {cur} after 3 attempts")
         return self._fnol_response(fn, reply)
@@ -603,6 +632,17 @@ class Agent:
                 elif F.YES_RE.match(text) and len(opts) == 1:
                     pn = opts[0]["policy_number"]
             if not pn:
+                if F.NO_RE.match(text):  # "no, not that one": offer every active policy, not a failure
+                    fn.pop("product_hint", None)
+                    fn["_no_fail"] = True
+                    return "No problem. " + self._question(fn, cid)
+                if typed := re.search(r"\b[A-Z]{1,3}(?:-[A-Z0-9]+)*-\d{3,}\b", text, re.I):
+                    return f"I couldn't find policy {typed.group(0).upper()} on your account. " + self._question(fn, cid)
+                if len(text.split()) >= 4 and F.classify_loss(text) != "other" and "description" not in slots:
+                    pre["description"] = text.strip()  # details volunteered early are kept, not lost
+                    fn["_no_fail"] = True
+                    q = self._question(fn, cid)
+                    return "Got it, I've noted what happened. First, " + q[0].lower() + q[1:]
                 return "I need the policy this loss is under. " + self._question(fn, cid)
             pre["policy_number"] = pn
             return None
